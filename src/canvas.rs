@@ -200,10 +200,11 @@ pub fn canvas(app: &mut App, ui: &mut Ui) {
     let two_fingers = ui.input(|i| i.multi_touch()).filter(|_| resp.hovered() || resp.dragged() || resp.contains_pointer());
     if let Some(mt) = &two_fingers { app.pan += mt.translation_delta; }
     let view = View { origin: crect.min, pan: app.pan, zoom: app.zoom };
-    if app.viewer || app.present.is_some() {
+    if app.viewer || app.present.is_some() || app.page().iso {
         viewer_input(app, ui, &resp, &view);
         paint(app, ui, &painter, &view, crect);
-        live_badges(app, &painter, &view);
+        if !app.page().iso { live_badges(app, &painter, &view); }
+        if app.page().iso && app.present.is_none() && !app.viewer { iso_bar(app, ui, crect); }
         breadcrumb_bar(app, ui, crect);
         return;
     }
@@ -342,7 +343,7 @@ fn viewer_input(app: &mut App, ui: &mut Ui, resp: &egui::Response, view: &View) 
     app.sel.clear();
     if app.present.is_some() {
         // presenting: a click goes to the next step, or opens a sub-diagram from its badge
-        let over_link = resp.hover_pos().and_then(|p| match hit_test(app, view, p) { Hit::Link(id) if app.link_target(id).is_some() => Some(id), _ => None });
+        let over_link = resp.hover_pos().filter(|_| !app.page().iso).and_then(|p| match hit_test(app, view, p) { Hit::Link(id) if app.link_target(id).is_some() => Some(id), _ => None });
         if over_link.is_some() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
         if resp.clicked() { match over_link { Some(id) => { app.open_link(id); if let Some(p) = app.present.as_mut() { p.step = (!app.doc.pages[app.pi].story.is_empty()).then_some(0); p.since = app.now; p.from = (Vec2::ZERO, 0.0); } } None => crate::present::go(app, 1) } }
         if resp.secondary_clicked() || resp.long_touched() { crate::present::go(app, -1); }
@@ -356,10 +357,29 @@ fn viewer_input(app: &mut App, ui: &mut Ui, resp: &egui::Response, view: &View) 
         if let (Drag::Pan { start, pan0 }, Some(p)) = (&app.drag, ui.input(|i| i.pointer.latest_pos())) { app.pan = *pan0 + (p - *start); }
     }
     if resp.drag_stopped() { app.drag = Drag::None; }
-    let over_link = resp.hover_pos().and_then(|p| match hit_test(app, view, p) { Hit::Shape(id) | Hit::Link(id) if app.link_target(id).is_some() => Some(id), _ => None });
+    // (on an isometric page the shapes aren't where the flat page has them: no links to click)
+    let over_link = resp.hover_pos().filter(|_| !app.page().iso).and_then(|p| match hit_test(app, view, p) { Hit::Shape(id) | Hit::Link(id) if app.link_target(id).is_some() => Some(id), _ => None });
     if over_link.is_some() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
     else if matches!(app.drag, Drag::Pan { .. }) { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
     if resp.clicked() { if let Some(id) = over_link { app.open_link(id); } }
+}
+
+/// On an isometric page: what this is, and the way back to editing.
+fn iso_bar(app: &mut App, ui: &mut Ui, crect: Rect) {
+    let pal = app.pal;
+    let at = pos2(crect.center().x, crect.min.y + 14.0);
+    egui::Area::new(EId::new("iso-bar")).fixed_pos(at).pivot(Align2::CENTER_TOP).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(16.0).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(tr("Isometric view")).color(pal.text).strong());
+                ui.label(egui::RichText::new(tr("Shapes are edited on the flat page.")).color(pal.muted));
+                if ui.button(tr("Edit flat")).clicked() {
+                    app.checkpoint();
+                    crate::iso::set(app.page_mut(), false);
+                }
+            });
+        });
+    });
 }
 
 /// Live values: a badge with the value on each item, a green / grey dot for running / stopped,
@@ -910,6 +930,13 @@ fn paint(app: &mut App, ui: &Ui, painter: &egui::Painter, v: &View, crect: Rect)
     // in the dark theme)
     let page_pal = crate::theme::Pal { page: page_bg, ..pal };
     let cx = Ctx { painter, view: *v, pal: &page_pal, images: &tex, doc: Some(&app.doc), depth: 0, time: Some(app.anim_time(ui.ctx())) };
+    if page.iso {
+        // the isometric picture fills the view: the page is a floor, not a sheet
+        painter.rect_filled(crect, 0.0, page_bg);
+        painter.extend(crate::iso::draw(&cx, page, page_bg, Some(&fx), false, true));
+        if app.set.animate && crate::anim::page_moves(page) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
+        return;
+    }
     let mut out: Vec<EShape> = Vec::with_capacity(512);
     let editing = app.edit.as_ref().map(|e| (e.id, e.conn));
     let vis_world = Rect::from_min_max(v.w(crect.min), v.w(crect.max)).expand(60.0);

@@ -586,6 +586,11 @@ fn ribbon_view(app: &mut App, ui: &mut Ui, pal: &Pal) {
             if !crate::files::WEB && tb(ui, pal, "motion", "Video", "Export this page's story as a video (MP4)", false).clicked() { app.modal = Some(Modal::Video); }
         });
     });
+    group(ui, pal, "Look", |ui| {
+        let iso = app.page().iso;
+        let (label, tip) = if iso { ("Flat", "Show this page flat again, to edit it") } else { ("Isometric", "Show this page isometric: shapes stand as blocks on a tilted page. Present, image and video exports use it too.") };
+        if big(ui, pal, "iso", label, tip).clicked() { app.checkpoint(); crate::iso::set(app.page_mut(), !iso); app.fit(); }
+    });
     group(ui, pal, "Animation", |ui| {
         let (icon, label, tip) = if app.set.animate { ("pause", "Pause", "Stop animations moving while you edit") } else { ("play", "Play", "Play animations (set them in the Format pane)") };
         if big(ui, pal, icon, label, tip).clicked() { app.set.animate = !app.set.animate; }
@@ -1074,6 +1079,18 @@ fn shape_pane(app: &mut App, ui: &mut Ui, pal: &Pal) {
         row(ui, "Opacity", |ui| {
             let mut o = st.opacity.unwrap_or(1.0) * 100.0;
             if ui.add(egui::Slider::new(&mut o, 5.0..=100.0).suffix("%")).changed() { app.apply_style("opacity", |s| s.opacity = Some(o / 100.0)); }
+        });
+        // how tall the shape stands when the page is shown isometric (View › Isometric)
+        row(ui, "Block height", |ui| {
+            let mut auto = st.depth.is_none();
+            if ui.checkbox(&mut auto, t("Auto")).on_hover_text(tr("A height that suits the shape's size")).changed() {
+                let d = if auto { None } else { Some(crate::iso::height(&first).round()) };
+                app.apply_style("depth", |s| s.depth = d);
+            }
+            if !auto {
+                let mut d = st.depth.unwrap_or(16.0);
+                if ui.add(egui::DragValue::new(&mut d).range(0.0..=200.0).speed(0.5).suffix(" px")).changed() { app.apply_style("depth", |s| s.depth = Some(d)); }
+            }
         });
     });
     section(ui, pal, "Animation", |ui| anim_controls(app, ui, pal, &st, &crate::anim::FOR_SHAPES, "ashape"));

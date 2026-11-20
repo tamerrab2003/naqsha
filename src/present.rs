@@ -84,6 +84,10 @@ pub fn target_rect(page: &Page, step: Option<usize>) -> Rect {
         if let Some(s) = page.shape(*id) { r = crate::geom::rect_union(r, crate::geom::bbox(s)); }
         if let Some(c) = page.conn(*id) { for p in crate::geom::route(page, c) { r = crate::geom::rect_union(r, Rect::from_center_size(p, vec2(8.0, 8.0))); } }
     }
+    if page.iso {
+        // the isometric picture: the focus where it is drawn, or the whole picture
+        return r.map(|r| crate::iso::rect(page, r).expand(24.0)).unwrap_or_else(|| crate::iso::bounds(page, 24.0));
+    }
     r.map(|r| r.expand(24.0)).unwrap_or_else(|| {
         let mut b = Rect::from_min_size(Pos2::ZERO, vec2(page.width, page.height));
         for s in &page.shapes { b = b.union(crate::geom::bbox(s)); }

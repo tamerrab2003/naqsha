@@ -1,0 +1,457 @@
+//! The isometric look: the page seen from above at an angle, shapes standing on it as blocks.
+//!
+//! It is a way of drawing the page, not a different diagram: every shape keeps its place, size
+//! and links on the flat page, and the isometric picture is made from them each time. A point
+//! (x, y) on the page at height z lands at ((x − y)·cos 30°, (x + y)·sin 30° − z), turned about
+//! the middle of the content so the picture stays where the diagram is. Editing happens on the
+//! flat view; the canvas, Present, image and video exports draw this picture when a page has it on.
+use crate::geom::{self, l2w};
+use crate::library::{self, PK};
+use crate::model::*;
+use crate::render::{self, Ctx, View};
+use crate::theme::Pal;
+use egui::epaint::{PathShape, PathStroke};
+use egui::{pos2, vec2, Color32, Mesh, Pos2, Rect, Shape as EShape, Stroke, Vec2};
+
+const COS: f32 = 0.866_025_4;
+const SIN: f32 = 0.5;
+/// The paper the isometric page is drawn on, and the ink its outlines are drawn in.
+pub const PAPER: Col = Col([244, 235, 224, 255]);
+const INK: Color32 = Color32::from_rgb(46, 40, 36);
+/// Height of a flat tile under an icon, and of a container's thin plate.
+const TILE: f32 = 9.0;
+const PLATE: f32 = 3.0;
+
+/// The point everything turns about: the middle of the flat content.
+pub fn pivot(page: &Page) -> Pos2 {
+    geom::content_bounds(page).map(|r| r.center()).unwrap_or(pos2(page.width / 2.0, page.height / 2.0))
+}
+
+fn cpos(s: &Shape) -> Pos2 { let (x, y) = s.center(); pos2(x, y) }
+
+/// A page point at height `z`, as drawn.
+pub fn proj(c: Pos2, p: Pos2, z: f32) -> Pos2 {
+    let d = p - c;
+    pos2(c.x + (d.x - d.y) * COS, c.y + (d.x + d.y) * SIN - z)
+}
+
+/// How tall a shape stands: its own height, or one that suits its size.
+pub fn height(s: &Shape) -> f32 {
+    if let Some(h) = s.style.depth { return h.max(0.0); }
+    if library::is_container(&s.kind) { PLATE } else if icon_like(s) { TILE } else { (s.w.min(s.h) * 0.22).clamp(10.0, 26.0) }
+}
+
+/// Icons with their name underneath (pipeline steps, cloud services): they stand upright on a
+/// tile instead of being pushed up into a block shaped like the icon.
+fn icon_like(s: &Shape) -> bool {
+    if library::is_symbol(&s.kind) { return true; }
+    if library::is_container(&s.kind) || s.text.is_empty() { return false; }
+    library::shape_text_box(s).rect.min.y >= s.h * 0.85
+}
+
+/// Shapes that are only text, or only lines, lie flat on the page.
+fn lies_flat(s: &Shape) -> bool {
+    library::is_textlike(&s.kind) || s.kind == "image" || s.style.fill.is_some_and(|f| f.0[3] == 0) || !library::shape_parts(s).iter().any(|p| p.kind == PK::Main && p.closed)
+}
+
+/// Where a flat area of the page ends up (for framing a story step on the isometric page).
+pub fn rect(page: &Page, r: Rect) -> Rect {
+    let c = pivot(page);
+    let mut out = Rect::NOTHING;
+    for p in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+        out.extend_with(proj(c, p, 0.0));
+        out.extend_with(proj(c, p, 30.0));
+    }
+    out
+}
+
+/// Text that isn't in a container (a title, a note): it keeps its place beside the picture,
+/// measured from the picture's top left, instead of being carried across the tilted page.
+fn free_text(page: &Page, s: &Shape) -> bool {
+    library::is_textlike(&s.kind) && !page.shapes.iter().any(|o| library::is_container(&o.kind) && page.shape_shown(o) && geom::bbox(o).contains(cpos(s)))
+}
+
+/// Where free text goes: titles and notes outside every container line up, in their order on
+/// the flat page, above the picture's top left. Returns each one's middle.
+fn text_places(page: &Page, c: Pos2) -> std::collections::HashMap<Id, Pos2> {
+    let mut pic = Rect::NOTHING;
+    for s in page.shapes.iter().filter(|s| page.shape_shown(s) && !free_text(page, s)) {
+        let bb = geom::bbox(s);
+        for q in [bb.left_top(), bb.right_top(), bb.right_bottom(), bb.left_bottom()] { pic.extend_with(proj(c, q, 0.0)); pic.extend_with(proj(c, q, height(s))); }
+        if icon_like(s) { pic.extend_with(proj(c, bb.center(), height(s)) - vec2(0.0, s.h)); }
+    }
+    if !pic.is_positive() { pic = Rect::from_min_size(Pos2::ZERO, Vec2::ZERO); }
+    let mut texts: Vec<&Shape> = page.shapes.iter().filter(|s| page.shape_shown(s) && free_text(page, s)).collect();
+    texts.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let total: f32 = texts.iter().map(|s| s.h + 4.0).sum();
+    let mut y = pic.min.y - total - 24.0;
+    let mut out = std::collections::HashMap::new();
+    for s in texts {
+        out.insert(s.id, pos2(pic.min.x + s.w / 2.0, y + s.h / 2.0));
+        y += s.h + 4.0;
+    }
+    out
+}
+
+/// The picture's box with `padding` around it (for exports).
+pub fn bounds(page: &Page, padding: f32) -> Rect {
+    let c = pivot(page);
+    let places = text_places(page, c);
+    let mut b: Option<Rect> = None;
+    for s in page.shapes.iter().filter(|s| page.shape_shown(s)) {
+        if free_text(page, s) {
+            b = geom::rect_union(b, Rect::from_center_size(places[&s.id], vec2(s.w, s.h)));
+            continue;
+        }
+        let h = height(s);
+        let mut r = Rect::NOTHING;
+        let bb = geom::bbox(s);
+        for p in [bb.left_top(), bb.right_top(), bb.right_bottom(), bb.left_bottom()] {
+            r.extend_with(proj(c, p, 0.0));
+            r.extend_with(proj(c, p, h));
+        }
+        // an icon stands up off its tile, and labels hang below
+        if icon_like(s) { r.extend_with(proj(c, bb.center(), h) - vec2(0.0, s.h)); }
+        if !s.text.is_empty() { r = r.expand2(vec2(30.0, 24.0)); }
+        b = geom::rect_union(b, r);
+    }
+    for cn in &page.conns { for p in geom::route(page, cn) { b = geom::rect_union(b, Rect::from_center_size(proj(c, p, 0.0), vec2(16.0, 16.0))); } }
+    b.unwrap_or_else(|| rect(page, Rect::from_min_size(Pos2::ZERO, vec2(page.width, page.height)))).expand(padding)
+}
+
+/// Turn a page shown flat into an isometric one, or back (the paper comes and goes with it).
+pub fn set(page: &mut Page, on: bool) {
+    page.iso = on;
+    if on && page.bg.is_none() { page.bg = Some(PAPER); }
+    if !on && page.bg == Some(PAPER) { page.bg = None; }
+}
+
+/// Colours that read on the page: dark ink on a light page, light lines on a dark one.
+fn ink_pal(pal: &Pal, page_bg: Color32) -> Pal {
+    let [r, g, b, _] = page_bg.to_array();
+    let light = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32 > 140.0;
+    if !light { return Pal { page: page_bg, ..*pal }; }
+    Pal {
+        page: page_bg, dark: false,
+        shape_fill: Color32::from_rgb(253, 250, 245), shape_stroke: INK, shape_text: INK,
+        cont_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 90), conn: INK,
+        grid_minor: Color32::from_rgba_unmultiplied(120, 100, 80, 26), grid_major: Color32::from_rgba_unmultiplied(120, 100, 80, 40),
+        ..*pal
+    }
+}
+
+fn shade(c: Color32, k: f32) -> Color32 {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    let f = |v: u8| (v as f32 * k).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(f(r), f(g), f(b), a)
+}
+
+/// A filled area. The canvas gets a mesh (any outline fills right); an SVG gets a path.
+fn fill(out: &mut Vec<EShape>, pts: &[Pos2], color: Color32, svg: bool) {
+    if pts.len() < 3 || color.a() == 0 { return; }
+    if svg {
+        out.push(EShape::Path(PathShape { points: pts.to_vec(), closed: true, fill: color, stroke: PathStroke::NONE }));
+    } else {
+        let mut m = Mesh::default();
+        render::fill_poly(&mut m, pts, color);
+        out.push(EShape::mesh(m));
+    }
+}
+
+fn line(out: &mut Vec<EShape>, pts: Vec<Pos2>, closed: bool, st: Stroke) {
+    if pts.len() < 2 || st.width <= 0.0 || st.color.a() == 0 { return; }
+    out.push(EShape::Path(if closed { PathShape::closed_line(pts, PathStroke::new(st.width, st.color)) } else { PathShape::line(pts, PathStroke::new(st.width, st.color)) }));
+}
+
+/// A view that draws a shape upright, its middle at `at` (a point of the isometric picture).
+fn upright(v: &View, s: &Shape, at: Pos2, k: f32) -> View {
+    let z = v.zoom * k;
+    View { origin: v.s(at) - cpos(s).to_vec2() * z, pan: Vec2::ZERO, zoom: z }
+}
+
+/// Everything on the page, drawn isometric, in the coordinates of `cx.view`.
+/// `svg`: areas come out as paths (for exports) instead of meshes. `grid`: draw the floor's lines.
+pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::Fx>, svg: bool, grid: bool) -> Vec<EShape> {
+    let pal = ink_pal(cx.pal, page_bg);
+    let cx = Ctx { pal: &pal, ..*cx };
+    let v = cx.view;
+    let z = v.zoom;
+    let c = pivot(page);
+    let p = |q: Pos2, h: f32| v.s(proj(c, q, h));
+    let mut out: Vec<EShape> = Vec::with_capacity(1024);
+
+    // the floor: lines along both page axes, faint, under the content
+    if grid {
+        let area = geom::content_bounds(page).unwrap_or(Rect::from_min_size(Pos2::ZERO, vec2(page.width, page.height))).expand(160.0);
+        let step = 40.0;
+        let st = Stroke::new(1.0, pal.grid_minor);
+        let (x0, x1, y0, y1) = ((area.min.x / step).floor() * step, area.max.x, (area.min.y / step).floor() * step, area.max.y);
+        let mut x = x0;
+        while x <= x1 { out.push(EShape::line_segment([p(pos2(x, y0), 0.0), p(pos2(x, y1), 0.0)], st)); x += step; }
+        let mut y = y0;
+        while y <= y1 { out.push(EShape::line_segment([p(pos2(x0, y), 0.0), p(pos2(x1, y), 0.0)], st)); y += step; }
+    }
+
+    let shown: Vec<&Shape> = page.shapes.iter().filter(|s| page.shape_shown(s)).collect();
+    let places = text_places(page, c);
+    let depth_of = |s: &Shape| { let m = cpos(s); m.x + m.y };
+
+    // containers first, biggest at the back: thin plates the blocks stand in
+    let mut plates: Vec<&Shape> = shown.iter().copied().filter(|s| library::is_container(&s.kind)).collect();
+    plates.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+    for s in &plates { block(&cx, &mut out, s, c, svg); }
+    for s in &plates {
+        // the name sits upright at the plate's back corner
+        if s.text.is_empty() { continue; }
+        let bb = geom::bbox(s);
+        let tag = Shape { x: bb.min.x, y: bb.min.y, w: 220.0, h: 26.0, style: Style { align: Some(HAlign::Left), valign: Some(VAlign::Middle), ..s.style.clone() }, kind: "text".into(), ..(*s).clone() };
+        let at = proj(c, bb.min, height(s)) + vec2(18.0, 18.0);
+        let uv = upright(&v, &tag, at + vec2(tag.w / 2.0 - 6.0, 0.0), 1.0);
+        out.extend(render::text_shapes(&Ctx { view: uv, ..cx }, &tag));
+    }
+
+    // shadows on the floor, then the connectors along it
+    for s in shown.iter().filter(|s| !library::is_container(&s.kind) && (icon_like(s) || !lies_flat(s))) {
+        let h = height(s);
+        if h <= 0.0 { continue; }
+        let outlines: Vec<Vec<Pos2>> = if icon_like(s) {
+            let b = geom::bbox(s).expand(6.0);
+            vec![vec![b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]]
+        } else {
+            library::shape_parts(s).iter().filter(|q| q.kind == PK::Main && q.closed).map(|q| q.pts.iter().map(|x| l2w(s, *x)).collect()).collect()
+        };
+        // straight down the picture: the same step along both page axes
+        let off = vec2(1.0, 1.0) * (h * 0.3 + 3.0);
+        for o in outlines {
+            let pts: Vec<Pos2> = o.iter().map(|q| p(*q + off, 0.0)).collect();
+            fill(&mut out, &pts, Color32::from_black_alpha(if pal.dark { 70 } else { 22 }), svg);
+        }
+    }
+    let mut dots = vec![];
+    for (ci, route) in render::page_routes(page) {
+        let cn = &page.conns[ci];
+        let flat: Vec<Pos2> = route.iter().map(|q| proj(c, *q, 0.0)).collect();
+        if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == cn.id)) {
+            let col = cn.style.anim_color.map(crate::theme::to_c32).unwrap_or(cx.pal.accent);
+            dots.push((v.s(crate::anim::point_at(&flat, *f)), col, cn.style.width.unwrap_or(1.5)));
+        }
+        let drawing = fx.and_then(|fx| fx.reveal.get(&cn.id)).copied();
+        let flat = match drawing { Some(f) if f <= 0.002 => continue, Some(f) => crate::anim::cut(&flat, f), None => flat };
+        let mut cn2 = cn.clone();
+        cn2.style.width = Some(cn.style.width.unwrap_or(1.5).max(1.6));
+        render::draw_conn(&cx, &mut out, &cn2, flat, page_bg, drawing.is_none());
+    }
+
+    // the blocks, back to front
+    let mut standing: Vec<&Shape> = shown.iter().copied().filter(|s| !library::is_container(&s.kind)).collect();
+    standing.sort_by(|a, b| depth_of(a).total_cmp(&depth_of(b)));
+    for s in standing {
+        if icon_like(s) {
+            // the icon stands on a tile, its name below the tile's front corner
+            let h = height(s);
+            let tile = Shape { kind: "rect".into(), x: s.x + s.w * 0.08, y: s.y + s.h * 0.08, w: s.w * 0.84, h: s.h * 0.84, rot: 0.0, text: String::new(),
+                style: Style { fill: Some(s.style.fill.filter(|f| f.0[3] > 0).unwrap_or(Col([255, 252, 247, 255]))), opacity: s.style.opacity, depth: Some(h), ..Style::default() }, ..s.clone() };
+            block(&cx, &mut out, &tile, c, svg);
+            // standing on the middle of the tile
+            let k = 0.95;
+            let at = proj(c, cpos(s), h) - vec2(0.0, s.h * k * 0.5);
+            let mut icon = s.clone();
+            icon.rot = 0.0;
+            // a see-through icon gets a paper backing, so the tile's edges don't run through it
+            if icon.style.fill.map_or(true, |f| f.0[3] == 0) { let b = page_bg.to_array(); icon.style.fill = Some(Col([b[0], b[1], b[2], 255])); }
+            render::draw_shape(&Ctx { view: upright(&v, &icon, at, k), ..cx }, &mut out, &icon, false);
+            if !s.text.is_empty() {
+                let front = proj(c, geom::bbox(&tile).max, 0.0) + vec2(0.0, 10.0);
+                let uv = upright(&v, &icon, front - vec2(0.0, s.h / 2.0), 1.0);
+                out.extend(pill(&Ctx { view: uv, ..cx }, &icon, page_bg));
+            }
+            continue;
+        }
+        if lies_flat(s) {
+            // text and lines on the floor; a text's words stay upright
+            if library::is_textlike(&s.kind) || s.kind == "image" {
+                let at = if let Some(at) = places.get(&s.id) { *at } else { proj(c, cpos(s), 0.0) };
+                let uv = upright(&v, s, at, 1.0);
+                render::draw_shape(&Ctx { view: uv, ..cx }, &mut out, s, true);
+            } else {
+                for part in library::shape_parts(s) {
+                    let pts: Vec<Pos2> = part.pts.iter().map(|q| p(l2w(s, *q), 0.0)).collect();
+                    line(&mut out, pts, part.closed, Stroke::new(s.style.width.unwrap_or(1.5) * z, render::stroke_of(&s.style, pal.shape_stroke)));
+                }
+                out.extend(render::text_shapes(&Ctx { view: upright(&v, s, proj(c, cpos(s), 0.0), 1.0), ..cx }, s));
+            }
+            continue;
+        }
+        block(&cx, &mut out, s, c, svg);
+        let h = height(s);
+        {
+            // words upright in the middle of the top
+            let uv = upright(&v, s, proj(c, cpos(s), h), 1.0);
+            out.extend(render::text_shapes(&Ctx { view: uv, ..cx }, s));
+        }
+    }
+
+    for (q, col, w) in dots {
+        let r = (w * 1.6 + 4.0) * z;
+        out.push(EShape::circle_filled(q, r * 2.2, col.gamma_multiply(0.18)));
+        out.push(EShape::circle_filled(q, r * 1.45, col.gamma_multiply(0.35)));
+        out.push(EShape::circle_filled(q, r, col));
+        out.push(EShape::circle_filled(q, r * 0.45, Color32::from_white_alpha(230)));
+    }
+    out
+}
+
+/// A name in a rounded pill with an ink edge.
+fn pill(cx: &Ctx, s: &Shape, bg: Color32) -> Vec<EShape> {
+    let text = render::text_shapes(cx, s);
+    let z = cx.view.zoom;
+    let o = s.style.opacity.unwrap_or(1.0);
+    let mut out = vec![];
+    for t in &text {
+        if let EShape::Text(ts) = t {
+            let r = ts.galley.rect.translate(ts.pos.to_vec2()).expand2(vec2(7.0, 3.0) * z);
+            let pts = rounded(r, r.height() / 2.0);
+            out.push(EShape::Path(PathShape { points: pts, closed: true, fill: render::with_alpha(bg, o), stroke: PathStroke::new(1.3 * z, render::with_alpha(cx.pal.shape_stroke, o)) }));
+        }
+    }
+    out.extend(text);
+    out
+}
+
+/// The outline of a rectangle with round corners (as points, so exports draw it the same).
+fn rounded(r: Rect, rad: f32) -> Vec<Pos2> {
+    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
+    let mut pts = vec![];
+    let corners = [(r.right_bottom() - vec2(rad, rad), 0.0), (r.left_bottom() + vec2(rad, -rad), 90.0), (r.left_top() + vec2(rad, rad), 180.0), (r.right_top() + vec2(-rad, rad), 270.0)];
+    for (c, a0) in corners {
+        for k in 0..=6 {
+            let a = (a0 + k as f32 * 15.0f32).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    pts
+}
+
+/// One shape as a block: the sides that face us, then the top with everything drawn on it.
+fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
+    let v = cx.view;
+    let z = v.zoom;
+    let p = |q: Pos2, h: f32| v.s(proj(c, q, h));
+    let h = height(s);
+    let parts = library::shape_parts(s);
+    let Some(main) = parts.iter().find(|q| q.kind == PK::Main && q.closed) else { return };
+    let base: Vec<Pos2> = main.pts.iter().map(|q| l2w(s, *q)).collect();
+    if base.len() < 3 { return; }
+    let top_fill = render::fill_of(s, cx.pal);
+    let ink = render::stroke_of(&s.style, cx.pal.shape_stroke);
+    let sw = s.style.width.unwrap_or(1.5).max(1.6) * z;
+    let st = Stroke::new(sw, ink);
+
+    // which way round the outline goes, so each edge knows its outside
+    let area: f32 = base.iter().zip(base.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    let n = base.len();
+    let outward = |i: usize| {
+        let d = base[(i + 1) % n] - base[i];
+        let nn = if area > 0.0 { vec2(d.y, -d.x) } else { vec2(-d.y, d.x) };
+        if nn.length() > 1e-5 { nn.normalized() } else { Vec2::ZERO }
+    };
+    // an edge faces us when its outside points down the page (toward +x+y)
+    let faces = |i: usize| { let o = outward(i); o.x + o.y > 0.02 };
+
+    if h > 0.0 {
+        for i in 0..n {
+            if !faces(i) { continue; }
+            let (a, b) = (base[i], base[(i + 1) % n]);
+            let o = outward(i);
+            // light from the back left: faces turned right are darker
+            let k = 0.82 - 0.085 * (o.x - o.y) / std::f32::consts::SQRT_2;
+            let quad = [p(a, 0.0), p(b, 0.0), p(b, h), p(a, h)];
+            fill(out, &quad, shade(top_fill, k), svg);
+            // the seam between neighbouring faces, without hairlines on a smooth curve
+            out.push(EShape::Path(PathShape::closed_line(quad.to_vec(), PathStroke::new(0.6 * z, shade(top_fill, k)))));
+        }
+        // the outline of the sides: the bottom edges we see, and the corners
+        let mut run: Vec<Pos2> = vec![];
+        for i in 0..n {
+            if faces(i) {
+                if run.is_empty() { run.push(p(base[i], 0.0)); }
+                run.push(p(base[(i + 1) % n], 0.0));
+            } else if !run.is_empty() { line(out, std::mem::take(&mut run), false, st); }
+        }
+        if !run.is_empty() { line(out, run, false, st); }
+        for i in 0..n {
+            let prev = (i + n - 1) % n;
+            let (fa, fb) = (faces(prev), faces(i));
+            if !fa && !fb { continue; }
+            let turn = outward(prev).dot(outward(i));
+            if fa != fb || turn < 0.9 { out.push(EShape::line_segment([p(base[i], 0.0), p(base[i], h)], st)); }
+        }
+    }
+
+    // the top: the shape's own drawing, laid on it
+    let top: Vec<Pos2> = base.iter().map(|q| p(*q, h)).collect();
+    fill(out, &top, top_fill, svg);
+    for part in parts.iter() {
+        let pts: Vec<Pos2> = part.pts.iter().map(|q| p(l2w(s, *q), h)).collect();
+        match part.kind {
+            PK::Main if part.closed => {}
+            PK::Main | PK::Line => line(out, pts, part.closed, Stroke::new(s.style.width.unwrap_or(1.5) * z, ink)),
+            PK::Glyph => fill(out, &pts, ink, svg),
+            PK::Tint => fill(out, &pts, render::with_alpha(ink, 0.16), svg),
+            PK::Fill => fill(out, &pts, top_fill, svg),
+            PK::Hit => {}
+        }
+    }
+    line(out, top, true, st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_tilts_about_its_middle() {
+        let c = pos2(100.0, 100.0);
+        assert_eq!(proj(c, c, 0.0), c);
+        // along x the picture goes right and down, along y left and down, and up with height
+        let px = proj(c, pos2(110.0, 100.0), 0.0);
+        assert!(px.x > c.x && px.y > c.y);
+        let py = proj(c, pos2(100.0, 110.0), 0.0);
+        assert!(py.x < c.x && py.y > c.y);
+        assert!((proj(c, c, 12.0).y - (c.y - 12.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn paper_comes_and_goes_with_the_look() {
+        let mut p = Page::default();
+        set(&mut p, true);
+        assert!(p.iso && p.bg == Some(PAPER));
+        set(&mut p, false);
+        assert!(!p.iso && p.bg.is_none());
+        p.bg = Some(Col([1, 2, 3, 255]));
+        set(&mut p, true);
+        set(&mut p, false);
+        assert_eq!(p.bg, Some(Col([1, 2, 3, 255])));
+    }
+
+    #[test]
+    fn blocks_have_sides_and_a_top() {
+        let page = Page { shapes: vec![Shape { id: 1, kind: "rect".into(), x: 0.0, y: 0.0, w: 120.0, h: 60.0, ..Default::default() }], ..Default::default() };
+        assert!(height(&page.shapes[0]) >= 10.0);
+        let b = bounds(&page, 0.0);
+        assert!(b.width() > 120.0 && b.height() > 40.0);
+    }
+}
+
+#[cfg(test)]
+mod dump {
+    /// `NAQSHA_DUMP=dir cargo test dump_templates -- --ignored` writes every template as .nqs (to try looks on).
+    #[test]
+    #[ignore]
+    fn dump_templates() {
+        let dir = std::env::var("NAQSHA_DUMP").unwrap();
+        for e in crate::templates::builtin() {
+            std::fs::write(format!("{dir}/{}.nqs", e.id), serde_json::to_string(&e.doc).unwrap()).unwrap();
+        }
+    }
+}

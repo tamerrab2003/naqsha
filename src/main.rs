@@ -35,6 +35,7 @@ mod shell;
 mod story;
 mod present;
 mod video;
+mod iso;
 mod subpage;
 mod templates;
 mod theme;

@@ -950,7 +950,7 @@ impl App {
         let mut pages = vec![page];
         self.renumber(&mut pages);
         let page = pages.pop().unwrap();
-        let b = crate::export::content_bounds(&page, 0.0);
+        let b = geom::content_bounds(&page).unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::ZERO));
         let d = self.view_center_world() - b.center();
         let mut sel = vec![];
         let p = self.page_mut();
@@ -1160,6 +1160,7 @@ impl App {
         let p = self.page();
         let mut b = Rect::from_min_size(Pos2::ZERO, vec2(p.width, p.height));
         for s in &p.shapes { b = b.union(geom::bbox(s)); }
+        if p.iso { b = crate::iso::bounds(p, 0.0); }
         let m = 36.0;
         let z = ((r.width() - m * 2.0) / b.width()).min((r.height() - m * 2.0) / b.height()).clamp(0.1, 4.0);
         self.zoom = z;

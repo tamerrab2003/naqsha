@@ -103,6 +103,7 @@ pub fn builtin() -> Vec<Entry> {
         e("network_zones", "Network & Security Zones", "Cloud & Infrastructure", "Internet, DMZ, internal zones, firewalls and a VPN to the cloud.", network_zones()),
         e("sequence", "Sequence Diagram", "Software Design", "Lifelines and request/response messages for a checkout.", { let mut b = B::new("Checkout Sequence", 1100.0, 820.0); sequence(&mut b); b.done() }),
         e("er_model", "Data Model (ER)", "Software Design", "Entities with keys and relationships.", er_model()),
+        e("request_travels", "How a Request Travels", "Software Design", "An isometric explainer with a story: a page load from the browser through DNS, a load balancer and servers to the database and back. Present it or export it as a video.", request_travels()),
     ]
 }
 
@@ -488,6 +489,43 @@ fn integration() -> Document {
 }
 
 // ------------------------------------------------------------------ cloud & infrastructure
+
+/// An isometric explainer (View › Isometric) with a story to present or turn into a video.
+fn request_travels() -> Document {
+    let mut b = B::new("How a Request Travels", 1200.0, 900.0);
+    b.title("How a request travels", "Follow one page load hop by hop, and see where the time goes.");
+    let big = |b: &mut B, kind: &str, cx: f32, cy: f32, text: &str, fill: &str| {
+        let id = b.s(kind, cx - 45.0, cy - 45.0, 90.0, 90.0, text);
+        b.style(id, |s| s.style.fill = Some(Col::hex(fill)));
+        id
+    };
+    let you = big(&mut b, "n_laptop", 300.0, 800.0, "You", "#DFEBF9");
+    let dns = big(&mut b, "c_dns", 130.0, 630.0, "DNS", "#E2F2D7");
+    let lb = big(&mut b, "n_lb", 560.0, 540.0, "Load balancer", "#FEE6CC");
+    let a = big(&mut b, "n_server", 700.0, 180.0, "Server A", "#DFEBF9");
+    let bb = big(&mut b, "n_server", 940.0, 420.0, "Server B", "#DFEBF9");
+    let db = big(&mut b, "fc_database", 1060.0, 40.0, "Database", "#FFF3D6");
+    let ask = b.c(you, dns, "lookup");
+    let go = b.c(you, lb, "GET /");
+    let to_a = b.c(lb, a, "");
+    let to_b = b.c(lb, bb, "");
+    b.dashed(to_b);
+    let read = b.c(a, db, "read cart");
+    for c in [ask, go, to_a, to_b, read] { b.straight(c); }
+    let ch = |ids: &[Id], act: Act| ids.iter().map(|id| Change { id: *id, act: act.clone() }).collect::<Vec<_>>();
+    let step = |caption: &str, changes: Vec<Change>, spot: Vec<Id>| Step { caption: caption.into(), changes, dim: !spot.is_empty(), spot, ..Default::default() };
+    b.story(vec![
+        step("You type shop.example and press Enter", ch(&[you], Act::Show), vec![you]),
+        step("First the browser asks DNS where shop.example lives", [ch(&[dns, ask], Act::Show), ch(&[ask], Act::Send)].concat(), vec![you, dns]),
+        step("With the address, it sends the request to the load balancer", [ch(&[lb, go], Act::Show), ch(&[go], Act::Send)].concat(), vec![you, lb]),
+        step("The load balancer picks a server that isn't busy", [ch(&[a, bb, to_a, to_b], Act::Show), ch(&[to_a], Act::Send)].concat(), vec![lb, a]),
+        step("The server reads your cart from the database", [ch(&[db, read], Act::Show), ch(&[read], Act::Send), vec![Change { id: db, act: Act::Text("Database\n2 items".into()) }]].concat(), vec![a, db]),
+        step("The answer comes back the same way, and the page appears", [ch(&[ask, go, to_a, read], Act::Run), vec![Change { id: you, act: Act::Text("You\n180 ms".into()) }]].concat(), vec![]),
+    ]);
+    let mut doc = b.done();
+    for p in &mut doc.pages { crate::iso::set(p, true); }
+    doc
+}
 
 fn three_tier() -> Document {
     let mut b = B::new("Three-Tier", 1400.0, 900.0);

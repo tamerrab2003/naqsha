@@ -60,6 +60,9 @@ pub struct Style {
     pub anim_speed: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anim_color: Option<Col>,
+    /// How tall the shape stands on an isometric page (None: a height that suits its size).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f32>,
 }
 
 fn is_still(a: &Anim) -> bool { *a == Anim::None }
@@ -195,10 +198,13 @@ pub struct Page {
     /// The page's story: steps shown one after another when presenting (see story.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub story: Vec<Step>,
+    /// Drawn isometric: shapes stand as blocks on a tilted page (see iso.rs).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub iso: bool,
 }
 
 impl Default for Page {
-    fn default() -> Self { Page { id: 0, name: "Page-1".into(), width: 1400.0, height: 990.0, bg: None, shapes: vec![], conns: vec![], layers: vec![], active_layer: None, line_jumps: true, avoid_shapes: true, story: vec![] } }
+    fn default() -> Self { Page { id: 0, name: "Page-1".into(), width: 1400.0, height: 990.0, bg: None, shapes: vec![], conns: vec![], layers: vec![], active_layer: None, line_jumps: true, avoid_shapes: true, story: vec![], iso: false } }
 }
 
 /// What a story step does to a shape or connector; it lasts until a later step changes it again.

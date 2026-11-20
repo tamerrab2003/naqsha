@@ -144,6 +144,10 @@ fn shape_css(s: &Shape, i: usize, pal: &crate::theme::Pal) -> (String, String) {
 /// items get CSS animations (their keyframes are added to `css`); otherwise each is drawn at
 /// `cx.time`.
 pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut css: Option<&mut String>, fx: Option<&crate::story::Fx>) {
+    if page.iso && cx.depth == 0 {
+        for sh in crate::iso::draw(cx, page, page_bg, fx, true, true) { eshape_svg(o, &sh); }
+        return;
+    }
     let pal = cx.pal;
     for (si, s0) in page.shapes.iter().enumerate().filter(|(_, s)| page.shape_shown(s)) {
         // the shape as it stands at this moment (text is drawn from the unmoved shape)
@@ -287,6 +291,7 @@ pub enum Motion {
 
 /// The page's content box, with padding.
 pub fn content_bounds(page: &Page, padding: f32) -> Rect {
+    if page.iso { return crate::iso::bounds(page, padding); }
     let mut bounds: Option<Rect> = None;
     for s in &page.shapes {
         let mut b = geom::bbox(s);

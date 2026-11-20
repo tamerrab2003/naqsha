@@ -14,6 +14,7 @@ const ICONS: &[(&str, &str)] = &[
     ("subsel", r##"<rect x="1.8" y="1.8" width="7" height="7" rx="1" stroke-dasharray="1.8 1.4"/><rect x="9.5" y="9.5" width="6.7" height="6.7" rx="1"/><path d="M6.5 6.5 11.2 11.2M8.6 11.4h2.8V8.6"/>"##),
     ("flows", r##"<rect x="1.5" y="3" width="6" height="4" rx="1"/><rect x="10.5" y="3" width="6" height="4" rx="1"/><rect x="6" y="11" width="6" height="4" rx="1"/><path d="M7.5 5h3M4.5 7c0 4 1.5 6 1.5 6M13.5 7c0 3-1.5 6-1.5 6"/>"##),
     ("story", r##"<rect x="2.5" y="2.5" width="13" height="4" rx="1"/><rect x="2.5" y="8.5" width="9" height="3" rx="1"/><rect x="2.5" y="13.5" width="6" height="2" rx="1"/><path d="M13 10.5v5l3.5-2.5z" fill="#fff" fill-opacity=".35"/>"##),
+    ("iso", r##"<path d="M9 1.8 15.6 5.6v6.8L9 16.2 2.4 12.4V5.6z"/><path d="M2.4 5.6 9 9.4l6.6-3.8M9 9.4v6.8"/>"##),
     ("play", r##"<path d="M5.5 3.2v11.6L14.6 9z" fill="#fff" fill-opacity=".35"/>"##),
     ("pause", r##"<rect x="4.2" y="3.2" width="3.2" height="11.6" rx=".8"/><rect x="10.6" y="3.2" width="3.2" height="11.6" rx=".8"/>"##),
     ("motion", r##"<path d="M1.8 9h3M1.8 5.5h5M1.8 12.5h5"/><circle cx="12.2" cy="9" r="4"/><path d="M10.6 7.2 13.4 9l-2.8 1.8z" fill="#fff" fill-opacity=".5"/>"##),
