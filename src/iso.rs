@@ -21,6 +21,8 @@ const INK: Color32 = Color32::from_rgb(46, 40, 36);
 /// Height of a flat tile under an icon, and of a container's thin plate.
 const TILE: f32 = 12.0;
 const PLATE: f32 = 3.0;
+/// Blocks taller than this hide a connector arriving behind them (lower ones show it on top).
+const TALL: f32 = 16.0;
 
 /// The point everything turns about: the middle of the flat content.
 pub fn pivot(page: &Page) -> Pos2 {
@@ -130,6 +132,17 @@ pub fn rect(page: &Page, r: Rect) -> Rect {
     out
 }
 
+/// Shapes drawn as plates: containers, and filled shapes with another shape standing on them.
+fn backdrops(page: &Page) -> std::collections::HashSet<Id> {
+    let solid: Vec<&Shape> = page.shapes.iter().filter(|s| page.shape_shown(s) && !library::is_textlike(&s.kind) && s.kind != "image").collect();
+    solid.iter().filter(|a| {
+        library::is_container(&a.kind) || (!lies_flat(a) && {
+            let ab = geom::bbox(a);
+            solid.iter().any(|b| b.id != a.id && b.w * b.h < a.w * a.h * 0.8 && ab.contains(cpos(b)))
+        })
+    }).map(|a| a.id).collect()
+}
+
 /// Text that isn't in a container (a title, a note): it keeps its place beside the picture,
 /// measured from the picture's top left, instead of being carried across the tilted page.
 fn free_text(page: &Page, s: &Shape) -> bool {
@@ -211,16 +224,13 @@ fn shade(c: Color32, k: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(f(r), f(g), f(b), a)
 }
 
-/// A filled area. The canvas gets a mesh (any outline fills right); an SVG gets a path.
-fn fill(out: &mut Vec<EShape>, pts: &[Pos2], color: Color32, svg: bool) {
+/// A filled area, as a mesh whose vertices are the outline in order (so the SVG export can
+/// write it back as one path; see `export::eshape_svg`).
+fn fill(out: &mut Vec<EShape>, pts: &[Pos2], color: Color32) {
     if pts.len() < 3 || color.a() == 0 { return; }
-    if svg {
-        out.push(EShape::Path(PathShape { points: pts.to_vec(), closed: true, fill: color, stroke: PathStroke::NONE }));
-    } else {
-        let mut m = Mesh::default();
-        render::fill_poly(&mut m, pts, color);
-        out.push(EShape::mesh(m));
-    }
+    let mut m = Mesh::default();
+    render::fill_poly(&mut m, pts, color);
+    out.push(EShape::mesh(m));
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -230,41 +240,16 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(f(0), f(1), f(2), a[3])
 }
 
-/// The part of a polygon between two heights on the screen (for gradient bands in exports).
-fn clip_y(pts: &[Pos2], y0: f32, y1: f32) -> Vec<Pos2> {
-    let cut = |pts: Vec<Pos2>, keep: &dyn Fn(Pos2) -> bool, at: f32| -> Vec<Pos2> {
-        let mut out = vec![];
-        for i in 0..pts.len() {
-            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-            let (ka, kb) = (keep(a), keep(b));
-            if ka { out.push(a); }
-            if ka != kb && (b.y - a.y).abs() > 1e-6 { let t = (at - a.y) / (b.y - a.y); out.push(a + (b - a) * t); }
-        }
-        out
-    };
-    let p = cut(pts.to_vec(), &|q| q.y >= y0, y0);
-    cut(p, &|q| q.y <= y1, y1)
-}
-
-/// An area shaded from `top` (its highest point on the screen) to `bottom` (its lowest).
-/// The canvas blends smoothly across a mesh; an SVG gets fine bands that overlap a little.
-fn fill_grad(out: &mut Vec<EShape>, pts: &[Pos2], top: Color32, bottom: Color32, svg: bool) {
+/// An area shaded from `top` (its highest point on the screen) to `bottom` (its lowest): the
+/// canvas blends across the mesh, and the SVG export turns it into a linear gradient.
+fn fill_grad(out: &mut Vec<EShape>, pts: &[Pos2], top: Color32, bottom: Color32) {
     if pts.len() < 3 { return; }
     let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q.y), b.max(q.y)));
     let span = (y1 - y0).max(1e-3);
-    if svg {
-        let n = ((span / 3.0).ceil() as usize).clamp(1, 10);
-        for i in 0..n {
-            let (a, b) = (y0 + span * i as f32 / n as f32, y0 + span * (i + 1) as f32 / n as f32);
-            let band = clip_y(pts, a - 0.4, b + 0.4);
-            fill(out, &band, mix(top, bottom, (i as f32 + 0.5) / n as f32), true);
-        }
-    } else {
-        let mut m = Mesh::default();
-        render::fill_poly(&mut m, pts, top);
-        for vx in &mut m.vertices { vx.color = mix(top, bottom, (vx.pos.y - y0) / span); }
-        out.push(EShape::mesh(m));
-    }
+    let mut m = Mesh::default();
+    render::fill_poly(&mut m, pts, top);
+    for vx in &mut m.vertices { vx.color = mix(top, bottom, (vx.pos.y - y0) / span); }
+    out.push(EShape::mesh(m));
 }
 
 /// A rectangle's outline with round corners, on the page.
@@ -278,13 +263,13 @@ fn round_rect(r: Rect, rad: f32) -> Vec<Pos2> {
 }
 
 /// A soft shadow: the outline a few times over, each a little bigger and fainter.
-fn soft_shadow(out: &mut Vec<EShape>, pts: &[Pos2], dark: bool, svg: bool) {
+fn soft_shadow(out: &mut Vec<EShape>, pts: &[Pos2], dark: bool) {
     if pts.len() < 3 { return; }
     let m = pts.iter().fold(Vec2::ZERO, |a, q| a + q.to_vec2()) / pts.len() as f32;
     let m = m.to_pos2();
     for (k, a) in [(1.10, 7u8), (1.06, 9), (1.02, 12), (0.98, 14)] {
         let grown: Vec<Pos2> = pts.iter().map(|q| m + (*q - m) * k).collect();
-        fill(out, &grown, Color32::from_black_alpha(if dark { a * 3 } else { a }), svg);
+        fill(out, &grown, Color32::from_black_alpha(if dark { a * 3 } else { a }));
     }
 }
 
@@ -300,8 +285,8 @@ fn upright(v: &View, s: &Shape, at: Pos2, k: f32) -> View {
 }
 
 /// Everything on the page, drawn isometric, in the coordinates of `cx.view`.
-/// `svg`: areas come out as paths (for exports) instead of meshes. `grid`: draw the floor's lines.
-pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::Fx>, svg: bool, grid: bool) -> Vec<EShape> {
+/// `grid`: draw the floor's lines.
+pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::Fx>, grid: bool) -> Vec<EShape> {
     let pal = ink_pal(cx.pal, page_bg);
     let cx = Ctx { pal: &pal, ..*cx };
     let v = cx.view;
@@ -326,10 +311,17 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
     let places = text_places(page, c);
     let depth_of = |s: &Shape| { let m = cpos(s); m.x + m.y };
 
-    // containers first, biggest at the back: thin plates the blocks stand in
-    let mut plates: Vec<&Shape> = shown.iter().copied().filter(|s| library::is_container(&s.kind)).collect();
+    // containers, and any shape with others on it (an imported group's background panel),
+    // are thin plates the blocks stand on: biggest at the back
+    let backs = backdrops(page);
+    let plate = |s: &Shape| backs.contains(&s.id);
+    let mut plates: Vec<Shape> = shown.iter().filter(|s| plate(s)).map(|s| {
+        let mut p = (*s).clone();
+        if p.style.depth.is_none() { p.style.depth = Some(PLATE); }
+        p
+    }).collect();
     plates.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
-    for s in &plates { block(&cx, &mut out, s, c, svg); }
+    for s in &plates { block(&cx, &mut out, s, c); }
     for s in &plates {
         // the name sits upright at the plate's back corner
         if s.text.is_empty() { continue; }
@@ -341,7 +333,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
     }
 
     // shadows on the floor, then the connectors along it
-    for s in shown.iter().filter(|s| !library::is_container(&s.kind) && (icon_like(s) || !lies_flat(s))) {
+    for s in shown.iter().filter(|s| !plate(s) && (icon_like(s) || !lies_flat(s))) {
         let h = height(s);
         if h <= 0.0 { continue; }
         let outlines: Vec<Vec<Pos2>> = if icon_like(s) {
@@ -354,7 +346,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let off = vec2(1.0, 1.0) * (h * 0.3 + 3.0);
         for o in outlines {
             let pts: Vec<Pos2> = o.iter().map(|q| p(*q + off, 0.0)).collect();
-            soft_shadow(&mut out, &pts, pal.dark, svg);
+            soft_shadow(&mut out, &pts, pal.dark);
         }
     }
     let mut dots = vec![];
@@ -384,26 +376,34 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let mut cn2 = cn.clone();
         cn2.style.width = Some(cn.style.width.unwrap_or(1.5).max(1.6));
         // the line runs under the blocks; its arrowheads and label go on top of them (below)
-        let mut line_only = cn2.clone();
-        (line_only.arrow_start, line_only.arrow_end) = (Arrow::None, Arrow::None);
-        render::draw_conn(&cx, &mut out, &line_only, flat.clone(), page_bg, false);
         lines.push(flat.clone());
         // an end on the far side of a block meets the top of it (the floor there is hidden)
         let lift = |end: &End, tip: Option<&Pos2>| -> f32 {
             let (End::Glued { shape, .. }, Some(tip)) = (end, tip) else { return 0.0 };
-            let Some(sh) = page.shape(*shape).filter(|sh| !library::is_container(&sh.kind) && !lies_flat(sh)) else { return 0.0 };
+            let Some(sh) = page.shape(*shape).filter(|sh| !plate(sh) && (icon_like(sh) || !lies_flat(sh))) else { return 0.0 };
             let d = *tip - cpos(sh);
-            if d.x + d.y < -1.0 { height(sh) } else { 0.0 }
+            // well round the back (an end at a side corner stays on the floor)
+            if (d.x + d.y) / d.length().max(1e-3) < -0.35 { height(sh) } else { 0.0 }
         };
-        let lifts = [lift(&cn.from, route.first()), lift(&cn.to, route.last())];
-        ends.push((cn2, flat, drawing.is_none(), lifts));
+        let mut lifts = [lift(&cn.from, route.first()), lift(&cn.to, route.last())];
+        // a low tile's far edge is met on its top; behind a tall block the line simply goes
+        // out of sight, arrowhead and all (drawn now, under the block)
+        let mut line_only = cn2.clone();
+        line_only.arrow_start = if lifts[0] > TALL { cn2.arrow_start } else { Arrow::None };
+        line_only.arrow_end = if lifts[1] > TALL { cn2.arrow_end } else { Arrow::None };
+        render::draw_conn(&cx, &mut out, &line_only, flat.clone(), page_bg, false);
+        let mut over = cn2.clone();
+        for (k, l) in lifts.iter_mut().enumerate() {
+            if *l > TALL { *l = -1.0; if k == 0 { over.arrow_start = Arrow::None } else { over.arrow_end = Arrow::None } }
+        }
+        ends.push((over, flat, drawing.is_none(), lifts));
     }
 
     // what stands up off the floor, as boxes in the picture: labels keep clear of them
-    let boxes: Vec<Rect> = shown.iter().filter(|s| !library::is_container(&s.kind) && !lies_flat(s) || icon_like(s)).map(|s| standing_box(s, c)).collect();
+    let boxes: Vec<Rect> = shown.iter().filter(|s| !plate(s) && (!lies_flat(s) || icon_like(s))).map(|s| standing_box(s, c)).collect();
 
     // the blocks, back to front
-    let mut standing: Vec<&Shape> = shown.iter().copied().filter(|s| !library::is_container(&s.kind)).collect();
+    let mut standing: Vec<&Shape> = shown.iter().copied().filter(|s| !plate(s)).collect();
     standing.sort_by(|a, b| depth_of(a).total_cmp(&depth_of(b)));
     for s in standing {
         if icon_like(s) {
@@ -412,7 +412,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             let t = tile_rect(s);
             let tile = Shape { kind: "rect".into(), x: t.min.x, y: t.min.y, w: t.width(), h: t.height(), rot: 0.0, text: String::new(),
                 style: Style { fill: Some(s.style.fill.filter(|f| f.0[3] > 0).unwrap_or(Col([255, 252, 247, 255]))), opacity: s.style.opacity, depth: Some(h), ..Style::default() }, ..s.clone() };
-            block(&cx, &mut out, &tile, c, svg);
+            block(&cx, &mut out, &tile, c);
             // standing on the middle of the tile
             // smaller than the tile, its foot just in front of the middle, so it reads as an
             // object standing on the tile rather than a picture pinned behind it
@@ -475,7 +475,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             }
             continue;
         }
-        block(&cx, &mut out, s, c, svg);
+        block(&cx, &mut out, s, c);
         let h = height(s);
         {
             // words upright in the middle of the top
@@ -495,12 +495,12 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             t
         };
         let lifted = |mut t: Vec<Pos2>, h: f32| { if let Some(l) = t.last_mut() { *l -= vec2(0.0, h); } t };
-        if cn.arrow_end != Arrow::None || lift_end > 0.0 {
+        if lift_end >= 0.0 && (cn.arrow_end != Arrow::None || lift_end > 0.0) {
             let mut c2 = cn.clone();
             c2.arrow_start = Arrow::None;
             render::draw_conn(&cx, &mut out, &c2, lifted(tail(&flat), lift_end), page_bg, false);
         }
-        if cn.arrow_start != Arrow::None || lift_start > 0.0 {
+        if lift_start >= 0.0 && (cn.arrow_start != Arrow::None || lift_start > 0.0) {
             let mut c2 = cn.clone();
             (c2.arrow_end, c2.arrow_start) = (cn.arrow_start, Arrow::None);
             let rev: Vec<Pos2> = flat.iter().rev().copied().collect();
@@ -551,7 +551,7 @@ fn rounded(r: Rect, rad: f32) -> Vec<Pos2> {
 }
 
 /// One shape as a block: the sides that face us, then the top with everything drawn on it.
-fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
+fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2) {
     let v = cx.view;
     let z = v.zoom;
     let p = |q: Pos2, h: f32| v.s(proj(c, q, h));
@@ -589,23 +589,8 @@ fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
             let k = 0.82 - 0.085 * (o.x - o.y) / std::f32::consts::SQRT_2;
             let quad = [p(a, 0.0), p(b, 0.0), p(b, h), p(a, h)];
             // lighter just under the top edge, deeper toward the floor
-            if svg {
-                // bands straight down the face (the face is a slanted strip)
-                let n = 4;
-                for j in 0..n {
-                    let (t0, t1) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
-                    let at = |t: f32| [quad[3] + (quad[0] - quad[3]) * t, quad[2] + (quad[1] - quad[2]) * t];
-                    let ([a0, b0], [a1, b1]) = (at((t0 - 0.06).max(0.0)), at((t1 + 0.06).min(1.0)));
-                    fill(out, &[a0, b0, b1, a1], shade(top_fill, k * (1.0 - 0.09 * (t0 + t1) / 2.0)), true);
-                }
-            } else {
-                let mut m = Mesh::default();
-                let (hi, lo) = (shade(top_fill, k), shade(top_fill, k * 0.91));
-                for (q, col) in quad.iter().zip([lo, lo, hi, hi]) { m.colored_vertex(*q, col); }
-                m.add_triangle(0, 1, 2);
-                m.add_triangle(0, 2, 3);
-                out.push(EShape::mesh(m));
-            }
+            let (hi, lo) = (shade(top_fill, k), shade(top_fill, k * 0.91));
+            fill_grad(out, &quad, hi, lo);
         }
         // the outline of the sides: the bottom edges we see, and the corners
         let mut run: Vec<Pos2> = vec![];
@@ -628,15 +613,15 @@ fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
     // the top: the shape's own drawing, laid on it
     let top: Vec<Pos2> = base.iter().map(|q| p(*q, h)).collect();
     // a touch of light at the back of the top, fading to the front
-    fill_grad(out, &top, mix(top_fill, Color32::WHITE, 0.35), shade(top_fill, 0.97), svg);
+    fill_grad(out, &top, mix(top_fill, Color32::WHITE, 0.35), shade(top_fill, 0.97));
     for part in parts.iter() {
         let pts: Vec<Pos2> = part.pts.iter().map(|q| p(l2w(s, *q), h)).collect();
         match part.kind {
             PK::Main if part.closed => {}
             PK::Main | PK::Line => line(out, pts, part.closed, Stroke::new(s.style.width.unwrap_or(1.5) * z, ink)),
-            PK::Glyph => fill(out, &pts, ink, svg),
-            PK::Tint => fill(out, &pts, render::with_alpha(ink, 0.16), svg),
-            PK::Fill => fill(out, &pts, top_fill, svg),
+            PK::Glyph => fill(out, &pts, ink),
+            PK::Tint => fill(out, &pts, render::with_alpha(ink, 0.16)),
+            PK::Fill => fill(out, &pts, top_fill),
             PK::Hit => {}
         }
     }

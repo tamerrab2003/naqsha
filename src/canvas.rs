@@ -933,7 +933,7 @@ fn paint(app: &mut App, ui: &Ui, painter: &egui::Painter, v: &View, crect: Rect)
     if page.iso {
         // the isometric picture fills the view: the page is a floor, not a sheet
         painter.rect_filled(crect, 0.0, page_bg);
-        painter.extend(crate::iso::draw(&cx, page, page_bg, Some(&fx), false, true));
+        painter.extend(crate::iso::draw(&cx, page, page_bg, Some(&fx), true));
         if app.set.animate && crate::anim::page_moves(page) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
         return;
     }

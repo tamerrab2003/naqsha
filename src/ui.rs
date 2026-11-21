@@ -1389,7 +1389,7 @@ pub fn context_menu(app: &mut App, ctx: &egui::Context) {
 /// Draw a page scaled into `rect` (template thumbnails).
 fn page_thumb(painter: &egui::Painter, doc: &Document, page: &Page, rect: Rect, pal: &Pal) {
     let Some(b) = geom::content_bounds(page) else { return };
-    let b = b.expand(10.0);
+    let b = if page.iso { crate::iso::bounds(page, 10.0) } else { b.expand(10.0) };
     let k = (rect.width() / b.width()).min(rect.height() / b.height()).min(0.9);
     let size = b.size() * k;
     let at = rect.center() - size / 2.0;
@@ -1397,6 +1397,13 @@ fn page_thumb(painter: &egui::Painter, doc: &Document, page: &Page, rect: Rect, 
     let empty = HashMap::new();
     let page_pal = Pal { page: page.bg.map(crate::theme::to_c32).unwrap_or(pal.page), ..*pal };
     let cx = Ctx { painter, view: v, pal: &page_pal, images: &empty, doc: Some(doc), depth: 1, time: Some(0.0) };
+    if page.iso {
+        // the picture on its paper
+        let bg = page.bg.map(theme::to_c32).unwrap_or(pal.page);
+        painter.rect_filled(rect, 6.0, bg);
+        painter.extend(crate::iso::draw(&cx, page, bg, None, false));
+        return;
+    }
     let mut out = vec![];
     for s in page.shapes.iter().filter(|s| page.shape_shown(s)) {
         let legible = s.style.font_size.unwrap_or(13.0) * k >= 4.5;

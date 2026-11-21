@@ -117,6 +117,26 @@ pub fn eshape_svg(out: &mut String, sh: &EShape) {
             let _ = write!(out, "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"/>", c.center.x, c.center.y, c.radius, if c.fill.a() > 0 { col(c.fill) } else { "none".into() }, col(c.stroke.color), c.stroke.width);
         }
         EShape::Vec(v) => for s in v { eshape_svg(out, s); },
+        // a filled outline (vertices in order around it, as `render::fill_poly` makes them),
+        // shaded top to bottom when its corners differ in colour
+        EShape::Mesh(m) if m.texture_id == egui::TextureId::default() && m.vertices.len() >= 3 => {
+            let pts: Vec<Pos2> = m.vertices.iter().map(|v| v.pos).collect();
+            let first = m.vertices[0].color;
+            // solid areas get a hairline of their own colour, so neighbouring faces meet
+            // without a seam of background showing between them
+            let seam = |c: &str, a: u8| if a == 255 { format!(" stroke=\"{c}\" stroke-width=\"0.6\" stroke-linejoin=\"round\"") } else { String::new() };
+            if m.vertices.iter().all(|v| v.color == first) {
+                let c = col(first);
+                let _ = write!(out, "<path d=\"{}\" fill=\"{c}\"{}/>", path_d(&pts, true), seam(&c, first.a()));
+            } else {
+                let top = m.vertices.iter().min_by(|a, b| a.pos.y.total_cmp(&b.pos.y)).unwrap();
+                let bot = m.vertices.iter().max_by(|a, b| a.pos.y.total_cmp(&b.pos.y)).unwrap();
+                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = write!(out, "<linearGradient id=\"g{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" y1=\"{:.2}\" x2=\"0\" y2=\"{:.2}\"><stop offset=\"0\" stop-color=\"{}\"/><stop offset=\"1\" stop-color=\"{}\"/></linearGradient><path d=\"{}\" fill=\"url(#g{id})\"{}/>",
+                    top.pos.y, bot.pos.y.max(top.pos.y + 0.01), col(top.color), col(bot.color), path_d(&pts, true), seam(&format!("url(#g{id})"), top.color.a().min(bot.color.a())));
+            }
+        }
         _ => {}
     }
 }
@@ -145,7 +165,7 @@ fn shape_css(s: &Shape, i: usize, pal: &crate::theme::Pal) -> (String, String) {
 /// `cx.time`.
 pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut css: Option<&mut String>, fx: Option<&crate::story::Fx>) {
     if page.iso && cx.depth == 0 {
-        for sh in crate::iso::draw(cx, page, page_bg, fx, true, true) { eshape_svg(o, &sh); }
+        for sh in crate::iso::draw(cx, page, page_bg, fx, true) { eshape_svg(o, &sh); }
         return;
     }
     let pal = cx.pal;
