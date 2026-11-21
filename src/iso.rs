@@ -49,6 +49,67 @@ fn icon_like(s: &Shape) -> bool {
     library::shape_text_box(s).rect.min.y >= s.h * 0.85
 }
 
+/// The box a shape takes up in the picture, standing: its block, and an icon over its tile.
+fn standing_box(s: &Shape, c: Pos2) -> Rect {
+    let h = height(s);
+    let bb = if icon_like(s) { tile_rect(s) } else { geom::bbox(s) };
+    let mut r = Rect::NOTHING;
+    for q in [bb.left_top(), bb.right_top(), bb.right_bottom(), bb.left_bottom()] { r.extend_with(proj(c, q, 0.0)); r.extend_with(proj(c, q, h)); }
+    // the icon: 0.64 of the shape, its foot a little in front of the tile's middle
+    if icon_like(s) { r.extend_with(proj(c, cpos(s), h) - vec2(0.0, s.h * 0.64 * 0.86)); }
+    r
+}
+
+/// Where the way from `from` to `to` (inside `r`) crosses the edge of `r` (None if `from` is inside).
+fn edge_hit(r: Rect, from: Pos2, to: Pos2) -> Option<Pos2> {
+    if r.contains(from) { return None; }
+    let d = to - from;
+    let mut t_best = None::<f32>;
+    for (t, ok) in [
+        ((r.min.x - from.x) / d.x, d.x != 0.0), ((r.max.x - from.x) / d.x, d.x != 0.0),
+        ((r.min.y - from.y) / d.y, d.y != 0.0), ((r.max.y - from.y) / d.y, d.y != 0.0),
+    ] {
+        if !ok || !(0.0..=1.0).contains(&t) { continue; }
+        let q = from + d * t;
+        if q.x >= r.min.x - 0.01 && q.x <= r.max.x + 0.01 && q.y >= r.min.y - 0.01 && q.y <= r.max.y + 0.01 {
+            t_best = Some(t_best.map_or(t, |b: f32| b.min(t)));
+        }
+    }
+    t_best.map(|t| from + d * t)
+}
+
+/// How close a line comes to a box (0 when it crosses it).
+fn rect_dist(r: Rect, line: &[Pos2]) -> f32 {
+    let mut d = f32::MAX;
+    for w in line.windows(2) {
+        let n = (((w[1] - w[0]).length() / 4.0).ceil() as usize).max(1);
+        for i in 0..=n {
+            let q = w[0] + (w[1] - w[0]) * (i as f32 / n as f32);
+            let dx = (r.min.x - q.x).max(q.x - r.max.x).max(0.0);
+            let dy = (r.min.y - q.y).max(q.y - r.max.y).max(0.0);
+            d = d.min((dx * dx + dy * dy).sqrt());
+        }
+    }
+    d
+}
+
+/// The longest stretch of a line that is clear of the boxes (where its label can sit).
+fn clear_run(line: &[Pos2], boxes: &[Rect]) -> Vec<Pos2> {
+    let mut pts = vec![];
+    for w in line.windows(2) {
+        let n = (((w[1] - w[0]).length() / 4.0).ceil() as usize).max(1);
+        for i in 0..n { pts.push(w[0] + (w[1] - w[0]) * (i as f32 / n as f32)); }
+    }
+    if let Some(l) = line.last() { pts.push(*l); }
+    let free = |q: &Pos2| !boxes.iter().any(|b| b.expand(6.0).contains(*q));
+    let (mut best, mut cur): (Vec<Pos2>, Vec<Pos2>) = (vec![], vec![]);
+    for q in pts {
+        if free(&q) { cur.push(q); } else { if cur.len() > best.len() { best = std::mem::take(&mut cur); } cur.clear(); }
+    }
+    if cur.len() > best.len() { best = cur; }
+    if best.len() >= 2 { best } else { line.to_vec() }
+}
+
 /// The tile under an icon, on the page, and how round its corners are.
 fn tile_rect(s: &Shape) -> Rect { geom::bbox(s) }
 fn tile_radius(r: Rect) -> f32 { (r.width().min(r.height()) * 0.16).clamp(4.0, 16.0) }
@@ -297,9 +358,22 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         }
     }
     let mut dots = vec![];
-    let mut ends: Vec<(Conn, Vec<Pos2>, bool)> = vec![];
+    let mut ends: Vec<(Conn, Vec<Pos2>, bool, [f32; 2])> = vec![];
+    let mut lines: Vec<Vec<Pos2>> = vec![];
     for (ci, route) in render::page_routes(page) {
         let cn = &page.conns[ci];
+        // an icon's connectors meet the edge of its tile (not the icon's own outline)
+        let mut route = route;
+        for (end, at_end) in [(&cn.to, true), (&cn.from, false)] {
+            if let End::Glued { shape, .. } = end {
+                if let Some(sh) = page.shape(*shape).filter(|sh| icon_like(sh)) {
+                    let n = route.len();
+                    if n < 2 { continue; }
+                    let (tip, prev) = if at_end { (n - 1, n - 2) } else { (0, 1) };
+                    if let Some(q) = edge_hit(tile_rect(sh), route[prev], cpos(sh)) { route[tip] = q; }
+                }
+            }
+        }
         let flat: Vec<Pos2> = route.iter().map(|q| proj(c, *q, 0.0)).collect();
         if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == cn.id)) {
             let col = cn.style.anim_color.map(crate::theme::to_c32).unwrap_or(cx.pal.accent);
@@ -313,8 +387,20 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let mut line_only = cn2.clone();
         (line_only.arrow_start, line_only.arrow_end) = (Arrow::None, Arrow::None);
         render::draw_conn(&cx, &mut out, &line_only, flat.clone(), page_bg, false);
-        ends.push((cn2, flat, drawing.is_none()));
+        lines.push(flat.clone());
+        // an end on the far side of a block meets the top of it (the floor there is hidden)
+        let lift = |end: &End, tip: Option<&Pos2>| -> f32 {
+            let (End::Glued { shape, .. }, Some(tip)) = (end, tip) else { return 0.0 };
+            let Some(sh) = page.shape(*shape).filter(|sh| !library::is_container(&sh.kind) && !lies_flat(sh)) else { return 0.0 };
+            let d = *tip - cpos(sh);
+            if d.x + d.y < -1.0 { height(sh) } else { 0.0 }
+        };
+        let lifts = [lift(&cn.from, route.first()), lift(&cn.to, route.last())];
+        ends.push((cn2, flat, drawing.is_none(), lifts));
     }
+
+    // what stands up off the floor, as boxes in the picture: labels keep clear of them
+    let boxes: Vec<Rect> = shown.iter().filter(|s| !library::is_container(&s.kind) && !lies_flat(s) || icon_like(s)).map(|s| standing_box(s, c)).collect();
 
     // the blocks, back to front
     let mut standing: Vec<&Shape> = shown.iter().copied().filter(|s| !library::is_container(&s.kind)).collect();
@@ -340,9 +426,37 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             icon.style.width = Some(icon.style.width.unwrap_or(1.5).max(2.0) / k);
             render::draw_shape(&Ctx { view: upright(&v, &icon, at, k), ..cx }, &mut out, &icon, false);
             if !s.text.is_empty() {
-                let front = proj(c, geom::bbox(&tile).max, 0.0) + vec2(0.0, 10.0);
-                let uv = upright(&v, &icon, front - vec2(0.0, s.h / 2.0), 1.0);
-                out.extend(pill(&Ctx { view: uv, ..cx }, &icon, page_bg));
+                // the name goes where no connector arrives: under the front corner if that's
+                // free, else beside the left or right corner, else over the icon
+                let probe = upright(&v, &icon, Pos2::ZERO, 1.0);
+                let tr = render::text_shapes(&Ctx { view: probe, ..cx }, &icon).iter()
+                    .filter_map(|t| if let EShape::Text(ts) = t { Some(ts.galley.rect.translate(ts.pos.to_vec2())) } else { None })
+                    .fold(Rect::NOTHING, |a, b| a.union(b));
+                if tr.is_positive() {
+                    // the text's middle relative to where `probe` put the shape, in picture units
+                    let off = (tr.center() - probe.s(cpos(&icon))) / z;
+                    let size = tr.size() / z + vec2(16.0, 8.0);
+                    let bb = geom::bbox(&tile);
+                    let front = proj(c, bb.max, 0.0);
+                    let left = proj(c, pos2(bb.min.x, bb.max.y), 0.0) + vec2(0.0, h * 0.5);
+                    let right = proj(c, pos2(bb.max.x, bb.min.y), 0.0) + vec2(0.0, h * 0.5);
+                    let top = standing_box(s, c).min.y;
+                    let spots = [
+                        (front + vec2(0.0, 8.0 + size.y / 2.0), 6.0),
+                        (left - vec2(size.x / 2.0 + 6.0, 0.0), 0.0),
+                        (right + vec2(size.x / 2.0 + 6.0, 0.0), 0.0),
+                        (pos2(proj(c, cpos(s), h).x, top - 6.0 - size.y / 2.0), -4.0),
+                    ];
+                    let clear = |q: Pos2| {
+                        let r = Rect::from_center_size(q, size);
+                        let near = lines.iter().map(|l| rect_dist(r, l)).fold(f32::MAX, f32::min);
+                        let hit = boxes.iter().any(|b| b.shrink(2.0).intersects(r)) as i32 as f32;
+                        near.min(40.0) - hit * 30.0
+                    };
+                    let q = spots.iter().map(|(q, bias)| (*q, clear(*q) + bias)).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0).unwrap_or(spots[0].0);
+                    let uv = upright(&v, &icon, q - off, 1.0);
+                    out.extend(pill(&Ctx { view: uv, ..cx }, &icon, page_bg));
+                }
             }
             continue;
         }
@@ -371,7 +485,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
     }
 
     // arrowheads (with the last bit of line into them) and labels, over the blocks
-    for (cn, flat, labelled) in ends {
+    for (cn, flat, labelled, [lift_start, lift_end]) in ends {
         let tail = |pts: &[Pos2]| -> Vec<Pos2> {
             let len = geom::poly_len(pts);
             if len <= 0.0 { return pts.to_vec(); }
@@ -380,18 +494,19 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             t.reverse();
             t
         };
-        if cn.arrow_end != Arrow::None {
+        let lifted = |mut t: Vec<Pos2>, h: f32| { if let Some(l) = t.last_mut() { *l -= vec2(0.0, h); } t };
+        if cn.arrow_end != Arrow::None || lift_end > 0.0 {
             let mut c2 = cn.clone();
             c2.arrow_start = Arrow::None;
-            render::draw_conn(&cx, &mut out, &c2, tail(&flat), page_bg, false);
+            render::draw_conn(&cx, &mut out, &c2, lifted(tail(&flat), lift_end), page_bg, false);
         }
-        if cn.arrow_start != Arrow::None {
+        if cn.arrow_start != Arrow::None || lift_start > 0.0 {
             let mut c2 = cn.clone();
             (c2.arrow_end, c2.arrow_start) = (cn.arrow_start, Arrow::None);
             let rev: Vec<Pos2> = flat.iter().rev().copied().collect();
-            render::draw_conn(&cx, &mut out, &c2, tail(&rev), page_bg, false);
+            render::draw_conn(&cx, &mut out, &c2, lifted(tail(&rev), lift_start), page_bg, false);
         }
-        if labelled { out.extend(render::conn_label(&cx, &cn, &flat, page_bg)); }
+        if labelled { out.extend(render::conn_label(&cx, &cn, &clear_run(&flat, &boxes), page_bg)); }
     }
 
     for (q, col, w) in dots {
