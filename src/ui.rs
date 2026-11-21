@@ -1244,6 +1244,32 @@ pub fn bottom(app: &mut App, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let mut go = None;
             let mut menu_action: Option<(usize, &str)> = None;
+            // every page in a list, for when there are more tabs than fit
+            let n = app.doc.pages.len();
+            if n > 1 {
+                ui.menu_button(RichText::new("☰").size(13.0).color(pal.muted), |ui| {
+                    ui.set_min_width(200.0);
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for i in 0..n {
+                            let name = app.doc.pages[i].name.clone();
+                            if ui.add(egui::Button::selectable(i == app.pi, crate::i18n::rich(format!("{}. {name}", i + 1), 12.5, None, false)).min_size(vec2(190.0, 22.0))).clicked() { go = Some(i); ui.close(); }
+                        }
+                    });
+                }).response.on_hover_text(crate::platform::keys(tr("All pages (⌥⌘← / ⌥⌘→ for the previous / next one)")));
+            }
+            // the tabs scroll sideways when there are many; the current one is kept in view
+            // room left after the zoom controls and the size / position read-out on the right
+            let ss = app.sel_shapes();
+            let status = if ss.len() == 1 { let s = ss[0]; format!("W {:.0}  H {:.0}  ∠ {:.0}°", s.w, s.h, s.rot) } else if !app.sel.is_empty() { trf("{n} selected", &[("n", &app.sel.len().to_string())]) } else { String::new() };
+            let mouse = app.mouse_world.map(|m| format!("X {:.0}  Y {:.0}", m.x, m.y)).unwrap_or_default();
+            let readout = format!("{status}     {mouse}");
+            let rw = crate::i18n::galley(ui.painter(), &readout, FontId::monospace(11.5), pal.muted).size().x;
+            let room = (ui.available_width() - rw - 290.0).max(120.0);
+            let changed = app.pi != app.tab_shown;
+            app.tab_shown = app.pi;
+            ui.allocate_ui(vec2(room, 26.0), |ui| {
+            egui::ScrollArea::horizontal().id_salt("page-tabs").max_width(room).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
             for i in 0..app.doc.pages.len() {
                 if let Some((ri, buf)) = app.renaming.as_mut().filter(|(ri, _)| *ri == i) {
                     let _ = ri;
@@ -1259,6 +1285,9 @@ pub fn bottom(app: &mut App, ui: &mut Ui) {
                 let on = i == app.pi;
                 let name = app.doc.pages[i].name.clone();
                 let r = ui.add(egui::Button::selectable(on, crate::i18n::rich(name.as_str(), 12.0, Some(if on { pal.text } else { pal.muted }), false)).min_size(vec2(60.0, 24.0)));
+                if on && changed { r.scroll_to_me(Some(Align::Center)); }
+                // a mouse wheel over the tabs moves along them
+                if r.hovered() { let d = ui.input(|i| i.smooth_scroll_delta.y); if d != 0.0 { ui.scroll_with_delta(vec2(d, 0.0)); } }
                 if r.clicked() { go = Some(i); }
                 if r.double_clicked() { app.renaming = Some((i, name.clone())); }
                 r.context_menu(|ui| {
@@ -1267,6 +1296,9 @@ pub fn bottom(app: &mut App, ui: &mut Ui) {
                     if ui.button(t("Delete")).clicked() { menu_action = Some((i, "del")); ui.close(); }
                 });
             }
+            });
+            });
+            });
             if tb(ui, &pal, "plus", "", "Insert page", false).clicked() { app.add_page(); }
             if let Some(i) = go { if i != app.pi { app.go_page(i); } }
             if let Some((i, a)) = menu_action {
@@ -1281,10 +1313,7 @@ pub fn bottom(app: &mut App, ui: &mut Ui) {
                 let mut z = app.zoom * 100.0;
                 if ui.add(egui::Slider::new(&mut z, 10.0..=800.0).logarithmic(true).show_value(false)).changed() { app.set_zoom(z / 100.0); }
                 ui.add_space(12.0);
-                let ss = app.sel_shapes();
-                let status = if ss.len() == 1 { let s = ss[0]; format!("W {:.0}  H {:.0}  ∠ {:.0}°", s.w, s.h, s.rot) } else if !app.sel.is_empty() { trf("{n} selected", &[("n", &app.sel.len().to_string())]) } else { String::new() };
-                let mouse = app.mouse_world.map(|m| format!("X {:.0}  Y {:.0}", m.x, m.y)).unwrap_or_default();
-                ui.label(RichText::new(format!("{status}     {mouse}")).size(11.5).color(pal.muted).monospace());
+                ui.label(RichText::new(readout).size(11.5).color(pal.muted).monospace());
             });
         });
     }));
@@ -1707,6 +1736,10 @@ pub fn shortcuts(app: &mut App, ctx: &egui::Context) {
     if sc(cmd, Key::Minus) { app.zoom_center(0.8); }
     if sc(cmd, Key::Num0) { app.set_zoom(1.0); }
     if sc(cmd, Key::Num1) { app.fit(); }
+    // previous / next page
+    let ca = egui::Modifiers { alt: true, ..cmd };
+    if sc(ca, Key::ArrowLeft) && app.pi > 0 { app.go_page(app.pi - 1); }
+    if sc(ca, Key::ArrowRight) && app.pi + 1 < app.doc.pages.len() { app.go_page(app.pi + 1); }
     if sc(cmd, Key::ArrowUp) { app.go_back(); }
     if sc(cmd, Key::ArrowDown) { if let [id] = app.sel[..] { app.open_link(id); } }
     let none = egui::Modifiers::NONE;
