@@ -19,7 +19,7 @@ const SIN: f32 = 0.5;
 pub const PAPER: Col = Col([244, 235, 224, 255]);
 const INK: Color32 = Color32::from_rgb(46, 40, 36);
 /// Height of a flat tile under an icon, and of a container's thin plate.
-const TILE: f32 = 9.0;
+const TILE: f32 = 12.0;
 const PLATE: f32 = 3.0;
 
 /// The point everything turns about: the middle of the flat content.
@@ -48,6 +48,10 @@ fn icon_like(s: &Shape) -> bool {
     if library::is_container(&s.kind) || s.text.is_empty() { return false; }
     library::shape_text_box(s).rect.min.y >= s.h * 0.85
 }
+
+/// The tile under an icon, on the page, and how round its corners are.
+fn tile_rect(s: &Shape) -> Rect { geom::bbox(s) }
+fn tile_radius(r: Rect) -> f32 { (r.width().min(r.height()) * 0.16).clamp(4.0, 16.0) }
 
 /// Shapes that are only text, or only lines, lie flat on the page.
 fn lies_flat(s: &Shape) -> bool {
@@ -158,6 +162,71 @@ fn fill(out: &mut Vec<EShape>, pts: &[Pos2], color: Color32, svg: bool) {
     }
 }
 
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let (a, b) = (a.to_srgba_unmultiplied(), b.to_srgba_unmultiplied());
+    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
+    // the first colour's transparency: a fading block stays as faded
+    Color32::from_rgba_unmultiplied(f(0), f(1), f(2), a[3])
+}
+
+/// The part of a polygon between two heights on the screen (for gradient bands in exports).
+fn clip_y(pts: &[Pos2], y0: f32, y1: f32) -> Vec<Pos2> {
+    let cut = |pts: Vec<Pos2>, keep: &dyn Fn(Pos2) -> bool, at: f32| -> Vec<Pos2> {
+        let mut out = vec![];
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            let (ka, kb) = (keep(a), keep(b));
+            if ka { out.push(a); }
+            if ka != kb && (b.y - a.y).abs() > 1e-6 { let t = (at - a.y) / (b.y - a.y); out.push(a + (b - a) * t); }
+        }
+        out
+    };
+    let p = cut(pts.to_vec(), &|q| q.y >= y0, y0);
+    cut(p, &|q| q.y <= y1, y1)
+}
+
+/// An area shaded from `top` (its highest point on the screen) to `bottom` (its lowest).
+/// The canvas blends smoothly across a mesh; an SVG gets fine bands that overlap a little.
+fn fill_grad(out: &mut Vec<EShape>, pts: &[Pos2], top: Color32, bottom: Color32, svg: bool) {
+    if pts.len() < 3 { return; }
+    let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q.y), b.max(q.y)));
+    let span = (y1 - y0).max(1e-3);
+    if svg {
+        let n = ((span / 3.0).ceil() as usize).clamp(1, 10);
+        for i in 0..n {
+            let (a, b) = (y0 + span * i as f32 / n as f32, y0 + span * (i + 1) as f32 / n as f32);
+            let band = clip_y(pts, a - 0.4, b + 0.4);
+            fill(out, &band, mix(top, bottom, (i as f32 + 0.5) / n as f32), true);
+        }
+    } else {
+        let mut m = Mesh::default();
+        render::fill_poly(&mut m, pts, top);
+        for vx in &mut m.vertices { vx.color = mix(top, bottom, (vx.pos.y - y0) / span); }
+        out.push(EShape::mesh(m));
+    }
+}
+
+/// A rectangle's outline with round corners, on the page.
+fn round_rect(r: Rect, rad: f32) -> Vec<Pos2> {
+    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
+    let mut pts = vec![];
+    for (c, a0) in [(r.left_top() + vec2(rad, rad), 180.0f32), (r.right_top() + vec2(-rad, rad), 270.0), (r.right_bottom() - vec2(rad, rad), 0.0), (r.left_bottom() + vec2(rad, -rad), 90.0)] {
+        for k in 0..=5 { let a = (a0 + k as f32 * 18.0).to_radians(); pts.push(c + vec2(a.cos(), a.sin()) * rad); }
+    }
+    pts
+}
+
+/// A soft shadow: the outline a few times over, each a little bigger and fainter.
+fn soft_shadow(out: &mut Vec<EShape>, pts: &[Pos2], dark: bool, svg: bool) {
+    if pts.len() < 3 { return; }
+    let m = pts.iter().fold(Vec2::ZERO, |a, q| a + q.to_vec2()) / pts.len() as f32;
+    let m = m.to_pos2();
+    for (k, a) in [(1.10, 7u8), (1.06, 9), (1.02, 12), (0.98, 14)] {
+        let grown: Vec<Pos2> = pts.iter().map(|q| m + (*q - m) * k).collect();
+        fill(out, &grown, Color32::from_black_alpha(if dark { a * 3 } else { a }), svg);
+    }
+}
+
 fn line(out: &mut Vec<EShape>, pts: Vec<Pos2>, closed: bool, st: Stroke) {
     if pts.len() < 2 || st.width <= 0.0 || st.color.a() == 0 { return; }
     out.push(EShape::Path(if closed { PathShape::closed_line(pts, PathStroke::new(st.width, st.color)) } else { PathShape::line(pts, PathStroke::new(st.width, st.color)) }));
@@ -215,8 +284,8 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let h = height(s);
         if h <= 0.0 { continue; }
         let outlines: Vec<Vec<Pos2>> = if icon_like(s) {
-            let b = geom::bbox(s).expand(6.0);
-            vec![vec![b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]]
+            let t = tile_rect(s);
+            vec![round_rect(t, tile_radius(t))]
         } else {
             library::shape_parts(s).iter().filter(|q| q.kind == PK::Main && q.closed).map(|q| q.pts.iter().map(|x| l2w(s, *x)).collect()).collect()
         };
@@ -224,10 +293,11 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let off = vec2(1.0, 1.0) * (h * 0.3 + 3.0);
         for o in outlines {
             let pts: Vec<Pos2> = o.iter().map(|q| p(*q + off, 0.0)).collect();
-            fill(&mut out, &pts, Color32::from_black_alpha(if pal.dark { 70 } else { 22 }), svg);
+            soft_shadow(&mut out, &pts, pal.dark, svg);
         }
     }
     let mut dots = vec![];
+    let mut ends: Vec<(Conn, Vec<Pos2>, bool)> = vec![];
     for (ci, route) in render::page_routes(page) {
         let cn = &page.conns[ci];
         let flat: Vec<Pos2> = route.iter().map(|q| proj(c, *q, 0.0)).collect();
@@ -239,7 +309,11 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         let flat = match drawing { Some(f) if f <= 0.002 => continue, Some(f) => crate::anim::cut(&flat, f), None => flat };
         let mut cn2 = cn.clone();
         cn2.style.width = Some(cn.style.width.unwrap_or(1.5).max(1.6));
-        render::draw_conn(&cx, &mut out, &cn2, flat, page_bg, drawing.is_none());
+        // the line runs under the blocks; its arrowheads and label go on top of them (below)
+        let mut line_only = cn2.clone();
+        (line_only.arrow_start, line_only.arrow_end) = (Arrow::None, Arrow::None);
+        render::draw_conn(&cx, &mut out, &line_only, flat.clone(), page_bg, false);
+        ends.push((cn2, flat, drawing.is_none()));
     }
 
     // the blocks, back to front
@@ -249,16 +323,21 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         if icon_like(s) {
             // the icon stands on a tile, its name below the tile's front corner
             let h = height(s);
-            let tile = Shape { kind: "rect".into(), x: s.x + s.w * 0.08, y: s.y + s.h * 0.08, w: s.w * 0.84, h: s.h * 0.84, rot: 0.0, text: String::new(),
+            let t = tile_rect(s);
+            let tile = Shape { kind: "rect".into(), x: t.min.x, y: t.min.y, w: t.width(), h: t.height(), rot: 0.0, text: String::new(),
                 style: Style { fill: Some(s.style.fill.filter(|f| f.0[3] > 0).unwrap_or(Col([255, 252, 247, 255]))), opacity: s.style.opacity, depth: Some(h), ..Style::default() }, ..s.clone() };
             block(&cx, &mut out, &tile, c, svg);
             // standing on the middle of the tile
-            let k = 0.95;
-            let at = proj(c, cpos(s), h) - vec2(0.0, s.h * k * 0.5);
+            // smaller than the tile, its foot just in front of the middle, so it reads as an
+            // object standing on the tile rather than a picture pinned behind it
+            let k = 0.64;
+            let at = proj(c, cpos(s), h) - vec2(0.0, s.h * k * 0.36);
             let mut icon = s.clone();
             icon.rot = 0.0;
             // a see-through icon gets a paper backing, so the tile's edges don't run through it
-            if icon.style.fill.map_or(true, |f| f.0[3] == 0) { let b = page_bg.to_array(); icon.style.fill = Some(Col([b[0], b[1], b[2], 255])); }
+            // (and is drawn in a bolder line, to hold up at video sizes)
+            if icon.style.fill.map_or(true, |f| f.0[3] == 0) { icon.style.fill = Some(Col([255, 253, 249, 255])); }
+            icon.style.width = Some(icon.style.width.unwrap_or(1.5).max(2.0) / k);
             render::draw_shape(&Ctx { view: upright(&v, &icon, at, k), ..cx }, &mut out, &icon, false);
             if !s.text.is_empty() {
                 let front = proj(c, geom::bbox(&tile).max, 0.0) + vec2(0.0, 10.0);
@@ -289,6 +368,30 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             let uv = upright(&v, s, proj(c, cpos(s), h), 1.0);
             out.extend(render::text_shapes(&Ctx { view: uv, ..cx }, s));
         }
+    }
+
+    // arrowheads (with the last bit of line into them) and labels, over the blocks
+    for (cn, flat, labelled) in ends {
+        let tail = |pts: &[Pos2]| -> Vec<Pos2> {
+            let len = geom::poly_len(pts);
+            if len <= 0.0 { return pts.to_vec(); }
+            let rev: Vec<Pos2> = pts.iter().rev().copied().collect();
+            let mut t = crate::anim::cut(&rev, (18.0 / len).min(1.0));
+            t.reverse();
+            t
+        };
+        if cn.arrow_end != Arrow::None {
+            let mut c2 = cn.clone();
+            c2.arrow_start = Arrow::None;
+            render::draw_conn(&cx, &mut out, &c2, tail(&flat), page_bg, false);
+        }
+        if cn.arrow_start != Arrow::None {
+            let mut c2 = cn.clone();
+            (c2.arrow_end, c2.arrow_start) = (cn.arrow_start, Arrow::None);
+            let rev: Vec<Pos2> = flat.iter().rev().copied().collect();
+            render::draw_conn(&cx, &mut out, &c2, tail(&rev), page_bg, false);
+        }
+        if labelled { out.extend(render::conn_label(&cx, &cn, &flat, page_bg)); }
     }
 
     for (q, col, w) in dots {
@@ -340,11 +443,15 @@ fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
     let h = height(s);
     let parts = library::shape_parts(s);
     let Some(main) = parts.iter().find(|q| q.kind == PK::Main && q.closed) else { return };
-    let base: Vec<Pos2> = main.pts.iter().map(|q| l2w(s, *q)).collect();
+    // plain boxes (and icon tiles) get softly rounded corners
+    let base: Vec<Pos2> = if s.kind == "rect" && s.rot == 0.0 {
+        let r = Rect::from_min_size(pos2(s.x, s.y), vec2(s.w, s.h));
+        round_rect(r, tile_radius(r))
+    } else { main.pts.iter().map(|q| l2w(s, *q)).collect() };
     if base.len() < 3 { return; }
     let top_fill = render::fill_of(s, cx.pal);
     let ink = render::stroke_of(&s.style, cx.pal.shape_stroke);
-    let sw = s.style.width.unwrap_or(1.5).max(1.6) * z;
+    let sw = s.style.width.unwrap_or(1.5).max(1.8) * z;
     let st = Stroke::new(sw, ink);
 
     // which way round the outline goes, so each edge knows its outside
@@ -366,9 +473,24 @@ fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
             // light from the back left: faces turned right are darker
             let k = 0.82 - 0.085 * (o.x - o.y) / std::f32::consts::SQRT_2;
             let quad = [p(a, 0.0), p(b, 0.0), p(b, h), p(a, h)];
-            fill(out, &quad, shade(top_fill, k), svg);
-            // the seam between neighbouring faces, without hairlines on a smooth curve
-            out.push(EShape::Path(PathShape::closed_line(quad.to_vec(), PathStroke::new(0.6 * z, shade(top_fill, k)))));
+            // lighter just under the top edge, deeper toward the floor
+            if svg {
+                // bands straight down the face (the face is a slanted strip)
+                let n = 4;
+                for j in 0..n {
+                    let (t0, t1) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
+                    let at = |t: f32| [quad[3] + (quad[0] - quad[3]) * t, quad[2] + (quad[1] - quad[2]) * t];
+                    let ([a0, b0], [a1, b1]) = (at((t0 - 0.06).max(0.0)), at((t1 + 0.06).min(1.0)));
+                    fill(out, &[a0, b0, b1, a1], shade(top_fill, k * (1.0 - 0.09 * (t0 + t1) / 2.0)), true);
+                }
+            } else {
+                let mut m = Mesh::default();
+                let (hi, lo) = (shade(top_fill, k), shade(top_fill, k * 0.91));
+                for (q, col) in quad.iter().zip([lo, lo, hi, hi]) { m.colored_vertex(*q, col); }
+                m.add_triangle(0, 1, 2);
+                m.add_triangle(0, 2, 3);
+                out.push(EShape::mesh(m));
+            }
         }
         // the outline of the sides: the bottom edges we see, and the corners
         let mut run: Vec<Pos2> = vec![];
@@ -390,7 +512,8 @@ fn block(cx: &Ctx, out: &mut Vec<EShape>, s: &Shape, c: Pos2, svg: bool) {
 
     // the top: the shape's own drawing, laid on it
     let top: Vec<Pos2> = base.iter().map(|q| p(*q, h)).collect();
-    fill(out, &top, top_fill, svg);
+    // a touch of light at the back of the top, fading to the front
+    fill_grad(out, &top, mix(top_fill, Color32::WHITE, 0.35), shade(top_fill, 0.97), svg);
     for part in parts.iter() {
         let pts: Vec<Pos2> = part.pts.iter().map(|q| p(l2w(s, *q), h)).collect();
         match part.kind {
