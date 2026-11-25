@@ -34,43 +34,120 @@ pub const WEB: bool = cfg!(target_arch = "wasm32");
 /// What holds one diagram: a window on the desktop, a tab in the browser.
 pub const WINDOW: &str = if WEB { "tab" } else { "window" };
 
-#[cfg(target_arch = "wasm32")]
+/// Files picked, waiting for the next frame.
 static PICKED: std::sync::Mutex<Vec<Picked>> = std::sync::Mutex::new(Vec::new());
+/// Answers to save / folder dialogs: the question's number and the path chosen (None: cancelled).
+static ANSWERS: std::sync::Mutex<Vec<(u64, Option<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+
+/// What to do with a path once the user has chosen it (on the main thread, in a frame).
+pub type Then = Box<dyn FnOnce(&mut App, &egui::Painter, PathBuf)>;
+
+fn wake() { if let Some(c) = crate::platform::CTX.get() { c.request_repaint(); } }
+
+/// Wait for a dialog's answer on a helper thread.
+///
+/// Every desktop dialog is asked for this way. A dialog that blocks (rfd's plain `FileDialog`)
+/// runs its own event loop inside our frame, and on macOS winit aborts the app when any event
+/// (a repaint request, the window losing focus) arrives while that loop runs. The async dialog
+/// opens as a sheet and returns at once; its answer comes here.
+#[cfg(not(target_arch = "wasm32"))]
+fn when_answered<T: Send + 'static>(fut: impl std::future::Future<Output = T> + Send + 'static, then: impl FnOnce(T) + Send + 'static) {
+    std::thread::spawn(move || { then(block_on(fut)); wake(); });
+}
+
+/// Run a future to its end on this thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark { fn wake(self: Arc<Self>) { self.0.unpark(); } }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = std::pin::pin!(f);
+    loop {
+        match f.as_mut().poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => std::thread::park() }
+    }
+}
+
+/// Add an extension from the first filter when the name has none.
+fn with_ext(p: PathBuf, filters: Filters) -> PathBuf {
+    if p.extension().is_none() { p.with_extension(filters.first().and_then(|f| f.1.first()).copied().unwrap_or("nqs")) } else { p }
+}
 
 impl App {
-    /// Ask for a file. The result arrives through `take_picked` (at once on the desktop, when the
-    /// browser hands it over on the web).
+    /// Ask for a file. The result arrives through `take_picked`, a frame or more later.
     pub fn pick_file(&mut self, purpose: Purpose, title: &str, filters: Filters) {
+        let mut d = rfd::AsyncFileDialog::new().set_title(title);
+        for (n, e) in filters { d = d.add_filter(*n, e); }
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut d = rfd::FileDialog::new().set_title(title);
-            for (n, e) in filters { d = d.add_filter(*n, e); }
-            if let Some(p) = d.pick_file() {
+        when_answered(d.pick_file(), move |h| {
+            if let Some(h) = h {
+                let p = h.path().to_path_buf();
                 let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 let bytes = std::fs::read(&p).map_err(|e| e.to_string());
-                self.picked.push(Picked { purpose, name, path: Some(p), bytes });
+                if let Ok(mut q) = PICKED.lock() { q.push(Picked { purpose, name, path: Some(p), bytes }); }
             }
-        }
+        });
         #[cfg(target_arch = "wasm32")]
-        {
-            let mut d = rfd::AsyncFileDialog::new().set_title(title);
-            for (n, e) in filters { d = d.add_filter(*n, e); }
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Some(h) = d.pick_file().await {
-                    let bytes = h.read().await;
-                    if let Ok(mut q) = PICKED.lock() { q.push(Picked { purpose, name: h.file_name(), path: None, bytes: Ok(bytes) }); }
-                    if let Some(c) = crate::platform::CTX.get() { c.request_repaint(); }
-                }
-            });
-        }
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(h) = d.pick_file().await {
+                let bytes = h.read().await;
+                if let Ok(mut q) = PICKED.lock() { q.push(Picked { purpose, name: h.file_name(), path: None, bytes: Ok(bytes) }); }
+                wake();
+            }
+        });
     }
 
     pub fn take_picked(&mut self) -> Vec<Picked> {
-        #[allow(unused_mut)]
         let mut v = std::mem::take(&mut self.picked);
-        #[cfg(target_arch = "wasm32")]
         if let Ok(mut q) = PICKED.lock() { v.extend(q.drain(..)); }
         v
+    }
+
+    /// Ask where to save; `then` gets the path (with an extension) in a later frame. Nothing
+    /// happens if the user cancels. In the browser a save is a download, so the name is used as is.
+    pub fn ask_save(&mut self, title: &str, name: &str, filters: Filters, then: impl FnOnce(&mut App, &egui::Painter, PathBuf) + 'static) {
+        let id = self.ask(Box::new(then));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut d = rfd::AsyncFileDialog::new().set_title(title).set_file_name(name);
+            for (n, e) in filters { d = d.add_filter(*n, e); }
+            when_answered(d.save_file(), move |h| {
+                if let Ok(mut q) = ANSWERS.lock() { q.push((id, h.map(|h| with_ext(h.path().to_path_buf(), filters)))); }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = title;
+            if let Ok(mut q) = ANSWERS.lock() { q.push((id, Some(with_ext(PathBuf::from(name), filters)))); }
+            wake();
+        }
+    }
+
+    /// Ask for a folder (desktop); `then` gets it in a later frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ask_folder(&mut self, title: &str, then: impl FnOnce(&mut App, &egui::Painter, PathBuf) + 'static) {
+        let id = self.ask(Box::new(then));
+        when_answered(rfd::AsyncFileDialog::new().set_title(title).pick_folder(), move |h| {
+            if let Ok(mut q) = ANSWERS.lock() { q.push((id, h.map(|h| h.path().to_path_buf()))); }
+        });
+    }
+
+    fn ask(&mut self, then: Then) -> u64 {
+        self.ask_seq += 1;
+        self.asks.push((self.ask_seq, then));
+        self.ask_seq
+    }
+
+    /// Carry out what was waiting for a save or folder dialog that has been answered.
+    pub fn handle_answers(&mut self, painter: &egui::Painter) {
+        let answers: Vec<(u64, Option<PathBuf>)> = ANSWERS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        for (id, path) in answers {
+            let Some(i) = self.asks.iter().position(|a| a.0 == id) else { continue };
+            let (_, then) = self.asks.remove(i);
+            if let Some(p) = path { then(self, painter, p); }
+        }
     }
 }
 
@@ -83,22 +160,9 @@ pub fn read_dropped(f: egui::DroppedFileHandle) {
         let purpose = if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") { Purpose::Image } else { Purpose::Open };
         let bytes = f.bytes_async().await;
         if let Ok(mut q) = PICKED.lock() { q.push(Picked { purpose, name, path: None, bytes }); }
-        if let Some(c) = crate::platform::CTX.get() { c.request_repaint(); }
+        wake();
     });
 }
-
-/// Native save dialog. Returns the chosen path (with an extension added when the name has none).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn save_dialog(title: &str, name: &str, filters: Filters) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().set_title(title).set_file_name(name);
-    for (n, e) in filters { d = d.add_filter(*n, e); }
-    let p = d.save_file()?;
-    Some(if p.extension().is_none() { p.with_extension(filters.first().and_then(|f| f.1.first()).copied().unwrap_or("nqs")) } else { p })
-}
-
-/// In the browser a save is a download: the name is all there is to choose.
-#[cfg(target_arch = "wasm32")]
-pub fn save_dialog(_title: &str, name: &str, _filters: Filters) -> Option<PathBuf> { Some(PathBuf::from(name)) }
 
 /// Hand a file to the browser as a download.
 #[cfg(target_arch = "wasm32")]

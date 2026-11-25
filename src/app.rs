@@ -222,6 +222,9 @@ pub struct App {
     pub spawn: Vec<Spawn>,
     /// Files chosen in a file dialog, waiting to be used.
     pub picked: Vec<crate::files::Picked>,
+    /// What is waiting for a save or folder dialog's answer (see files.rs).
+    pub asks: Vec<(u64, crate::files::Then)>,
+    pub ask_seq: u64,
     /// The window has agreed to close (nothing unsaved, or the user chose).
     pub want_close: bool,
     /// The window had keyboard focus last frame.
@@ -244,7 +247,7 @@ impl App {
             doc: Document::default(), pi: 0, sel: vec![], tool: Tool::Pointer, zoom: 1.0, pan: vec2(40.0, 40.0), fit_pending: true, set, path: None, dirty: false,
             undo: vec![], redo: vec![], coalesce: None, drag: Drag::None, hover: None, guides: vec![], glue: None, edit: None, painter_style: None,
             tab: Tab::Home, search: String::new(), images: HashMap::new(), toast: None, modal: None, open_path_pending: None, allow_close: false, renaming: None,
-            last_title: String::new(), recovery, pal: theme::LIGHT, ctx_menu: None, offer_gallery: false, ctx_menu_page: 0, ctx_menu_t: 0.0, stencil_drag: None, canvas_rect: Rect::NOTHING, mouse_world: None, paste_count: 0.0, now: 0.0, imported_name: None, user_lib: vec![], user_lib_loaded: false, thumbs: HashMap::new(), nav: vec![], focus_shape: None, spawn: vec![], picked: vec![], want_close: false, focused: false, menu_queue: vec![], gallery: Gallery::default(), viewer: false, present: None, story_tab: false, story_step: None, story_play: None, video_opts: Default::default(), video_job: None, tab_shown: usize::MAX, live: HashMap::new(),
+            last_title: String::new(), recovery, pal: theme::LIGHT, ctx_menu: None, offer_gallery: false, ctx_menu_page: 0, ctx_menu_t: 0.0, stencil_drag: None, canvas_rect: Rect::NOTHING, mouse_world: None, paste_count: 0.0, now: 0.0, imported_name: None, user_lib: vec![], user_lib_loaded: false, thumbs: HashMap::new(), nav: vec![], focus_shape: None, spawn: vec![], picked: vec![], asks: vec![], ask_seq: 0, want_close: false, focused: false, menu_queue: vec![], gallery: Gallery::default(), viewer: false, present: None, story_tab: false, story_step: None, story_play: None, video_opts: Default::default(), video_job: None, tab_shown: usize::MAX, live: HashMap::new(),
         }
     }
 
@@ -380,9 +383,7 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         { self.notify(tr("Stencil folders need the desktop app")); return; }
         #[cfg(not(target_arch = "wasm32"))]
-        let Some(dir) = rfd::FileDialog::new().set_title(tr("Choose a folder of SVG icons")).pick_folder() else { return };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.add_stencil_dir(dir);
+        self.ask_folder(tr("Choose a folder of SVG icons"), |app, _, dir| app.add_stencil_dir(dir));
     }
     #[allow(dead_code)]
     fn add_stencil_dir(&mut self, dir: PathBuf) {
@@ -996,18 +997,21 @@ impl App {
         if crate::files::WEB { self.notify(tr("Saving templates needs the desktop app")); return; }
         let Some(dir) = crate::templates::user_dir() else { self.notify(tr("No templates folder available")); return };
         let _ = std::fs::create_dir_all(&dir);
-        #[cfg(target_arch = "wasm32")]
-        let p = dir.join(format!("{}.nqs", self.title()));
-        #[cfg(not(target_arch = "wasm32"))]
-        let Some(p) = rfd::FileDialog::new().set_title(tr("Save as Template")).set_directory(&dir).add_filter("Naqsha template", &["nqs"]).set_file_name(&format!("{}.nqs", self.title())).save_file() else { return };
-        let p = if p.extension().is_none() { p.with_extension("nqs") } else { p };
-        match write_foreign(&self.doc, &p) {
-            Ok(_) => { self.gallery.entries = None; self.notify(trf("Saved template “{name}” — find it under New › My Templates", &[("name", &p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())])); }
-            Err(e) => self.notify(trf("Couldn't save the template: {error}", &[("error", &e.to_string())])),
-        }
+        // (the dialog opens in the templates folder: the name it suggests is a path there)
+        let name = dir.join(format!("{}.nqs", self.title())).to_string_lossy().to_string();
+        self.ask_save(tr("Save as Template"), &name, &[("Naqsha template", &["nqs"])], |app, _, p| {
+            match write_foreign(&app.doc, &p) {
+                Ok(_) => { app.gallery.entries = None; app.notify(trf("Saved template “{name}” — find it under New › My Templates", &[("name", &p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())])); }
+                Err(e) => app.notify(trf("Couldn't save the template: {error}", &[("error", &e.to_string())])),
+            }
+        });
     }
-    /// Returns true if saved. Save As can also write Visio (.vsdx) or draw.io files.
-    pub fn save(&mut self, save_as: bool) -> bool {
+    /// Returns true if saved now. When a Save dialog has to ask where, it returns false and
+    /// the save happens once the user answers. Save As can also write Visio (.vsdx) or draw.io.
+    pub fn save(&mut self, save_as: bool) -> bool { self.save_then(save_as, None) }
+
+    /// Save, then (once saved) carry on with `after`: closing the window, opening a file.
+    pub fn save_then(&mut self, save_as: bool, after: Option<Pending>) -> bool {
         // inside a document (Word, ONLYOFFICE…) the diagram lives in the host file: Save puts it
         // back there, the way Insert does, instead of downloading a .nqs
         if crate::embed::active() { crate::embed::save_to_host(); return true; }
@@ -1022,14 +1026,20 @@ impl App {
             };
         }
         #[allow(unreachable_code)]
-        let path = if save_as || self.path.is_none() {
+        if save_as || self.path.is_none() {
             let name = format!("{}.nqs", self.title());
-            #[cfg(not(target_arch = "wasm32"))]
-            match crate::files::save_dialog(tr("Save"), &name, &[("Naqsha diagram", &["nqs"]), ("Microsoft Visio drawing", &["vsdx"]), ("draw.io diagram", &["drawio"])])
-            { Some(p) => p, None => return false }
-            #[cfg(target_arch = "wasm32")]
-            PathBuf::from(name)
-        } else { self.path.clone().unwrap() };
+            self.ask_save(tr("Save"), &name, &[("Naqsha diagram", &["nqs"]), ("Microsoft Visio drawing", &["vsdx"]), ("draw.io diagram", &["drawio"])], move |app, _, path| {
+                if app.save_to(path) { if let Some(p) = after { app.run_pending(p); } }
+            });
+            return false;
+        }
+        let saved = self.save_to(self.path.clone().unwrap());
+        if saved { if let Some(p) = after { self.run_pending(p); } }
+        saved
+    }
+
+    /// Write the diagram to `path` (a .nqs; a .vsdx or .drawio is written as a copy).
+    fn save_to(&mut self, path: PathBuf) -> bool {
         let path = if path.extension().is_none() { path.with_extension("nqs") } else { path };
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         if ext == "vsdx" || ext == "drawio" {

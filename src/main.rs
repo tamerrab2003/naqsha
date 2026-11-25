@@ -121,6 +121,7 @@ impl App {
             else if matches!(ext.as_str(), "png" | "jpg" | "jpeg") { self.notify("Use Insert › Picture to add images"); }
         }
         self.handle_picked();
+        self.handle_answers(&ui.painter().clone());
         pro::frame(self, &ctx);
         #[cfg(target_arch = "wasm32")]
         crate::embed::frame(self, ui);

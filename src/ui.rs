@@ -641,31 +641,35 @@ pub fn present_from_start(app: &mut App, ctx: &egui::Context) {
     crate::present::start(app, ctx, Some(0));
 }
 
-pub fn do_export(app: &mut App, ui: &Ui, ext: &str) {
-    let painter = ui.painter().clone();
+pub fn do_export(app: &mut App, _ui: &Ui, ext: &str) {
     let moves = crate::anim::page_moves(app.page());
     if ext == "gif" && !moves {
         app.notify(tr("Nothing on this page moves yet: select a shape or connector and pick an animation in the Format pane"));
         return;
     }
-    // an SVG file keeps the animations (as CSS); pictures and PDFs show the first frame
-    let (svg, _, _) = if ext == "svg" && moves {
-        export::page_svg_with(Some(&app.doc), app.page(), &app.pal, &painter, export::content_bounds(app.page(), 24.0), export::Motion::Css)
-    } else { export::page_svg(Some(&app.doc), app.page(), &app.pal, &painter, 24.0) };
     let name = if ext == "vsdx" || ext == "drawio" { format!("{}.{ext}", app.title()) } else { format!("{} - {}.{ext}", app.title(), app.page().name) };
-    #[cfg(not(target_arch = "wasm32"))]
-    let Some(path) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(&name).save_file() else { return };
-    #[cfg(target_arch = "wasm32")]
-    let path = std::path::PathBuf::from(&name);
-    let bytes = match ext {
-        "vsdx" | "drawio" => crate::app::foreign_bytes(&app.doc, &path),
-        "svg" => Ok(svg.into_bytes()),
-        "png" => export::svg_to_png(&svg, 2.0),
-        "gif" => export::page_gif(Some(&app.doc), app.page(), &app.pal, &painter, 24.0, 1.0),
-        _ => export::svg_to_pdf(&svg),
+    let filters: crate::files::Filters = match ext {
+        "png" => &[("PNG", &["png"])], "svg" => &[("SVG", &["svg"])], "gif" => &[("GIF", &["gif"])],
+        "vsdx" => &[("VSDX", &["vsdx"])], "drawio" => &[("DRAWIO", &["drawio"])], _ => &[("PDF", &["pdf"])],
     };
-    let res = bytes.and_then(|b| crate::files::deliver(&path, &b));
-    match res { Ok(_) => app.notify(trf("Exported {file}", &[("file", &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())])), Err(e) => app.notify(trf("Export failed: {error}", &[("error", &e.to_string())])) }
+    let ext = ext.to_string();
+    // the file is made once the user has said where it goes
+    app.ask_save(tr("Export"), &name, filters, move |app, painter, path| {
+        let ext = ext.as_str();
+        // an SVG file keeps the animations (as CSS); pictures and PDFs show the first frame
+        let (svg, _, _) = if ext == "svg" && moves {
+            export::page_svg_with(Some(&app.doc), app.page(), &app.pal, painter, export::content_bounds(app.page(), 24.0), export::Motion::Css)
+        } else { export::page_svg(Some(&app.doc), app.page(), &app.pal, painter, 24.0) };
+        let bytes = match ext {
+            "vsdx" | "drawio" => crate::app::foreign_bytes(&app.doc, &path),
+            "svg" => Ok(svg.into_bytes()),
+            "png" => export::svg_to_png(&svg, 2.0),
+            "gif" => export::page_gif(Some(&app.doc), app.page(), &app.pal, painter, 24.0, 1.0),
+            _ => export::svg_to_pdf(&svg),
+        };
+        let res = bytes.and_then(|b| crate::files::deliver(&path, &b));
+        match res { Ok(_) => app.notify(trf("Exported {file}", &[("file", &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())])), Err(e) => app.notify(trf("Export failed: {error}", &[("error", &e.to_string())])) }
+    });
 }
 
 /// File › Export › Video: the page's story as an MP4, in the shape the video is for. False once closed.
@@ -724,12 +728,12 @@ fn video_dialog(app: &mut App, ctx: &egui::Context) -> bool {
         {
             let opts = video_opts(app);
             let name = if opts.all_pages { format!("{}.mp4", app.title()) } else { format!("{} - {}.mp4", app.title(), app.page().name) };
-            if let Some(path) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(&name).save_file() {
+            app.ask_save(tr("Export Video"), &name, &[("MP4", &["mp4"])], move |app, _, path| {
                 match crate::video::Job::start(&app.doc, app.pi, app.pal, &opts, path) {
                     Ok(j) => app.video_job = Some(j),
                     Err(e) => app.notify(trf("Export failed: {error}", &[("error", &e)])),
                 }
-            }
+            });
         }
     }
     open
@@ -1611,7 +1615,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     if ui.button(t("Don't Save")).clicked() { keep = false; app.dirty = false; app.run_pending(p); }
                     ui.with_layout(crate::i18n::end_layout(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(crate::i18n::rich(tr("Save"), 12.5, Some(Color32::WHITE), false)).fill(pal.accent)).clicked() { keep = false; if app.save(false) { app.run_pending(p); } }
+                        if ui.add(egui::Button::new(crate::i18n::rich(tr("Save"), 12.5, Some(Color32::WHITE), false)).fill(pal.accent)).clicked() { keep = false; app.save_then(false, Some(p)); }
                         if ui.button(t("Cancel")).clicked() { keep = false; }
                     });
                 });
