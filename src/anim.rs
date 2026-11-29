@@ -73,34 +73,40 @@ pub fn travel(a: Anim, w: f32, ph: f32) -> f32 {
 }
 
 /// Pieces of a polyline covered by a dash pattern shifted `offset` along it (toward the end).
+///
+/// Worked in f64, from the pattern's own position: the canvas calls this with screen points,
+/// which run to tens of thousands of pixels when zoomed in. In f32 there, a step of 1e-4 got
+/// lost in the rounding and the loop stopped moving, which froze the app.
 pub fn dashes(pts: &[Pos2], on: f32, off: f32, offset: f32) -> Vec<Vec<Pos2>> {
-    let per = on + off;
+    let (on, per) = (on as f64, (on + off) as f64);
     let mut out = vec![];
-    if pts.len() < 2 || per <= 0.0 { return out; }
-    // position s along the line is "on" when (s - offset) mod per < on
+    if pts.len() < 2 || !(per > 0.0) || !per.is_finite() { return out; }
+    // where in the pattern the line starts: on while m < on
+    let mut m = (-(offset as f64)).rem_euclid(per);
+    let min_step = per * 1e-6;
     let mut cur: Vec<Pos2> = vec![];
-    let mut s0 = 0.0;
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let len = (b - a).length();
-        if len <= 1e-4 { continue; }
-        let dir = (b - a) / len;
+        let (ax, ay) = (a.x as f64, a.y as f64);
+        let (dx, dy) = (b.x as f64 - ax, b.y as f64 - ay);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-4) { continue; }
+        let at = |s: f64| egui::pos2((ax + dx * s / len) as f32, (ay + dy * s / len) as f32);
         let mut s = 0.0;
         while s < len {
-            let m = (s0 + s - offset).rem_euclid(per);
-            let (on_now, left) = if m < on { (true, on - m) } else { (false, per - m) };
-            let e = (s + left).min(len);
+            let on_now = m < on;
+            let left = if on_now { on - m } else { per - m };
+            let step = left.min(len - s).max(min_step);
             if on_now {
-                if cur.is_empty() { cur.push(a + dir * s); }
-                cur.push(a + dir * e);
-                // stopped by the pattern (not the corner): the dash ends here
-                if e < len { out.push(std::mem::take(&mut cur)); }
-            } else if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+                if cur.is_empty() { cur.push(at(s)); }
+                cur.push(at((s + step).min(len)));
             }
-            s = e + 1e-4;
+            s += step;
+            m += step;
+            if m >= per { m -= per; }
+            // the pattern turned off before the corner: that dash ends here
+            if on_now && m >= on && !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
         }
-        s0 += len;
     }
     if cur.len() > 1 { out.push(cur); }
     out
@@ -126,20 +132,22 @@ pub fn cut(pts: &[Pos2], f: f32) -> Vec<Pos2> {
 /// The point `f` (0..1) of the way along a polyline.
 pub fn point_at(pts: &[Pos2], f: f32) -> Pos2 { cut(pts, f).last().copied().unwrap_or(Pos2::ZERO) }
 
-/// Centres of the moving dots along a polyline.
+/// Centres of the moving dots along a polyline (in f64, for the same reason as `dashes`).
 pub fn dots(pts: &[Pos2], spacing: f32, offset: f32) -> Vec<Pos2> {
     let mut out = vec![];
-    if pts.len() < 2 || spacing <= 0.0 { return out; }
-    let mut next = offset.rem_euclid(spacing);
-    let mut s0 = 0.0;
+    let sp = spacing as f64;
+    if pts.len() < 2 || !(sp > 0.0) || !sp.is_finite() { return out; }
+    let mut next = (offset as f64).rem_euclid(sp);
+    let mut s0 = 0.0f64;
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let len = (b - a).length();
-        if len <= 1e-4 { continue; }
-        let dir: Vec2 = (b - a) / len;
+        let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-4) { continue; }
         while next <= s0 + len {
-            out.push(a + dir * (next - s0));
-            next += spacing;
+            let f = (next - s0) / len;
+            out.push(egui::pos2((a.x as f64 + dx * f) as f32, (a.y as f64 + dy * f) as f32));
+            next += sp;
         }
         s0 += len;
     }
@@ -163,6 +171,19 @@ mod tests {
         let l = [pos2(0.0, 0.0), pos2(25.0, 0.0), pos2(25.0, 50.0)];
         let d = dashes(&l, 10.0, 10.0, 0.0);
         assert_eq!(d[1].len(), 3, "{:?}", d[1]);
+    }
+
+    #[test]
+    fn far_out_lines_finish() {
+        // a connector seen zoomed right in: screen points tens of thousands of pixels out
+        let line = [pos2(-60_000.0, 37_000.0), pos2(60_000.0, 37_000.0), pos2(60_000.0, -90_000.0)];
+        let t = std::time::Instant::now();
+        let d = dashes(&line, 120.0, 90.0, 47.3);
+        assert!(d.len() > 1000 && d.len() < 1300, "{}", d.len());
+        assert!(dots(&line, 210.0, 33.0).len() > 1000);
+        assert!(t.elapsed().as_millis() < 200);
+        // and tiny patterns far out
+        assert!(dashes(&[pos2(1.0e6, 0.0), pos2(1.0e6 + 50.0, 0.0)], 1e-3, 1e-3, 0.0).len() > 0);
     }
 
     #[test]
