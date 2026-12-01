@@ -461,7 +461,12 @@ pub fn import(text: &str) -> Result<Imported, String> {
             let way: Vec<(f32, f32)> = c.way.iter().map(|(x, y)| (ox + x, oy + y)).collect();
             let side = |me: Option<&Shape>, other: Option<&Shape>, fx: Option<f32>, fy: Option<f32>, toward: Option<(f32, f32)>| -> i32 {
                 let Some(me) = me else { return -1 };
-                if let (Some(fx), Some(fy)) = (fx, fy) { return port_near(&me.kind, fx, fy); }
+                if let (Some(fx), Some(fy)) = (fx, fy) {
+                    // draw.io's own point when Naqsha has one there, else pinned exactly where it is
+                    let i = port_near(&me.kind, fx, fy);
+                    let close = library::ports(&me.kind).get(i.max(0) as usize).map_or(false, |p| (p.0 - fx).abs() < 0.02 && (p.1 - fy).abs() < 0.02);
+                    return if close { i } else { crate::geom::pin(fx, fy) };
+                }
                 // leave toward the nearest waypoint: straight below it → the bottom, and so on
                 if let Some((wx, wy)) = toward.filter(|_| routing == Routing::Orthogonal && me.rot == 0.0) {
                     let (inx, iny) = (wx >= me.x && wx <= me.x + me.w, wy >= me.y && wy <= me.y + me.h);

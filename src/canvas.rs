@@ -62,6 +62,18 @@ fn find_glue(page: &Page, p: Pos2, z: f32, exclude: Option<Id>) -> Option<(Id, i
             if (pt.pos - p).length() < th { return Some((s.id, i as i32)); }
         }
     }
+    // right on a shape's edge: pin the end to that very point (it stays there as things move)
+    let edge = 6.0 / z;
+    for pass in 0..2 {
+        for s in page.shapes.iter().rev().filter(|s| page.shape_shown(s) && !page.in_background(s)) {
+            if Some(s.id) == exclude || library::is_container(&s.kind) != (pass == 1) || library::is_textlike(&s.kind) || s.kind == "phase" { continue; }
+            if !geom::contains(s, p, edge) { continue; }
+            if let Some(((nx, ny), d)) = geom::edge_point(s, p) {
+                if d < edge { return Some((s.id, geom::pin(nx, ny))); }
+            }
+        }
+    }
+    // anywhere inside: float, finding the best side as shapes move
     for pass in 0..2 {
         for s in page.shapes.iter().rev().filter(|s| page.shape_shown(s) && !page.in_background(s)) {
             if Some(s.id) == exclude || library::is_container(&s.kind) != (pass == 1) { continue; }
@@ -1045,11 +1057,16 @@ fn paint(app: &mut App, ui: &Ui, painter: &egui::Painter, v: &View, crect: Rect)
     // glue target
     if let Some((sid, port)) = app.glue {
         if let Some(s) = page.shape(sid) {
-            if port >= 0 {
-                if let Some(p) = geom::ports(s).get(port as usize) {
-                    painter.circle_filled(v.s(p.pos), 7.0, with_alpha(pal.glue, 0.22));
-                    painter.circle_filled(v.s(p.pos), 3.5, pal.glue);
+            let at = if let Some((nx, ny)) = geom::pinned(port) { Some(geom::l2w(s, pos2(nx * s.w, ny * s.h))) }
+                else if port >= 0 { geom::ports(s).get(port as usize).map(|p| p.pos) } else { None };
+            if let Some(p) = at {
+                if geom::pinned(port).is_some() {
+                    // a point on the edge: the edge lights up too, so it's clear what it's on
+                    let pts: Vec<Pos2> = [pos2(0.0, 0.0), pos2(s.w, 0.0), pos2(s.w, s.h), pos2(0.0, s.h)].iter().map(|p| v.s(geom::l2w(s, *p))).collect();
+                    painter.add(EShape::closed_line(pts, Stroke::new(1.0, with_alpha(pal.glue, 0.45))));
                 }
+                painter.circle_filled(v.s(p), 7.0, with_alpha(pal.glue, 0.22));
+                painter.circle_filled(v.s(p), 3.5, pal.glue);
             } else {
                 let pts: Vec<Pos2> = [pos2(0.0, 0.0), pos2(s.w, 0.0), pos2(s.w, s.h), pos2(0.0, s.h)].iter().map(|p| v.s(geom::l2w(s, *p))).collect();
                 painter.add(EShape::closed_line(pts, Stroke::new(2.0, with_alpha(pal.glue, 0.8))));

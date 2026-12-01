@@ -78,8 +78,78 @@ fn axis(v: Vec2) -> Vec2 {
     if v.x.abs() >= v.y.abs() { vec2(v.x.signum(), 0.0) } else { vec2(0.0, v.y.signum()) }
 }
 
+/// The point of a shape's edge nearest to `p` (world), as fractions of its size, and how far
+/// `p` is from it. Shapes that are just their box (icons, pictures) use the box.
+pub fn edge_point(s: &Shape, p: Pos2) -> Option<((f32, f32), f32)> {
+    if s.w < 2.0 || s.h < 2.0 { return None; }
+    let mut polys = outline(s);
+    if polys.is_empty() { polys = vec![vec![pos2(0.0, 0.0), pos2(s.w, 0.0), pos2(s.w, s.h), pos2(0.0, s.h)]]; }
+    let v = w2c(s, p);
+    let fx = if s.flip_h { -1.0 } else { 1.0 };
+    let fy = if s.flip_v { -1.0 } else { 1.0 };
+    let q = pos2(v.x * fx + s.w / 2.0, v.y * fy + s.h / 2.0);
+    let mut best: Option<(Pos2, f32)> = None;
+    for poly in &polys {
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            let ab = b - a;
+            let t = if ab.length_sq() > 0.0 { ((q - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+            let c = a + ab * t;
+            let d = (q - c).length();
+            if best.map_or(true, |b| d < b.1) { best = Some((c, d)); }
+        }
+    }
+    best.map(|(c, d)| ((c.x / s.w, c.y / s.h), d))
+}
+
+/// More connection points for shapes with only four, after those four (so the numbers of the
+/// first four, which saved connectors use, don't change): quarter points on boxes and icons,
+/// and where the diagonals cross the outline of round or slanted shapes (ellipses, diamonds).
+fn extra_points(s: &Shape) -> Vec<(f32, f32)> {
+    if library::ports(&s.kind).len() != 4 || library::is_textlike(&s.kind) { return vec![]; }
+    // icons and pictures (their name hangs below): quarter points on the top and the sides
+    if library::is_icon(&s.kind) || s.kind == "image" {
+        return vec![(0.25, 0.0), (0.75, 0.0), (0.0, 0.25), (0.0, 0.75), (1.0, 0.25), (1.0, 0.75)];
+    }
+    // boxes: quarter points on every side, as rectangles have
+    if fills_its_box(s) {
+        return vec![(0.25, 0.0), (0.75, 0.0), (0.25, 1.0), (0.75, 1.0), (0.0, 0.25), (0.0, 0.75), (1.0, 0.25), (1.0, 0.75)];
+    }
+    let polys = outline(s);
+    if polys.is_empty() { return vec![]; }
+    let c = pos2(s.w / 2.0, s.h / 2.0);
+    [(1.0f32, -1.0f32), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().filter_map(|&(dx, dy)| {
+        // the farthest crossing of the ray from the middle toward the box's corner
+        let far = c + vec2(dx * s.w / 2.0, dy * s.h / 2.0);
+        let mut best: Option<f32> = None;
+        for poly in &polys {
+            for i in 0..poly.len() {
+                if let Some(t) = seg_cross(c, far, poly[i], poly[(i + 1) % poly.len()]) { best = Some(best.map_or(t, |b: f32| b.max(t))); }
+            }
+        }
+        best.filter(|t| *t > 0.2).map(|t| { let p = c + (far - c) * t; (p.x / s.w.max(1e-3), p.y / s.h.max(1e-3)) })
+            // only where the outline curves or slants away from the corner: a box's corner is
+            // no place for a connector
+            .filter(|&(nx, ny)| (nx - 0.5).abs() < 0.42 || (ny - 0.5).abs() < 0.42)
+    }).collect()
+}
+
+/// Where segment a-b crosses segment p-q, as a fraction along a-b.
+fn seg_cross(a: Pos2, b: Pos2, p: Pos2, q: Pos2) -> Option<f32> {
+    let (r, sv) = (b - a, q - p);
+    let den = r.x * sv.y - r.y * sv.x;
+    if den.abs() < 1e-9 { return None; }
+    let t = ((p.x - a.x) * sv.y - (p.y - a.y) * sv.x) / den;
+    let u = ((p.x - a.x) * r.y - (p.y - a.y) * r.x) / den;
+    ((0.0..=1.0001).contains(&t) && (-0.0001..=1.0001).contains(&u)).then_some(t)
+}
+
 pub fn ports(s: &Shape) -> Vec<Port> {
     library::ports(&s.kind)
+        .iter()
+        .copied()
+        .chain(extra_points(s))
+        .collect::<Vec<_>>()
         .iter()
         .map(|&(nx, ny)| {
             // icon shapes carry their label underneath: attach bottom connectors below the label
@@ -103,19 +173,116 @@ fn end_hint(page: &Page, e: &End) -> Pos2 {
     }
 }
 
+// ---- points pinned anywhere on a shape's edge
+//
+// A connector end can be glued to a connection point (port >= 0), float around the shape
+// (port == -1), or be pinned to any point of its edge. A pinned point is kept in the same field,
+// as a code below -1: -(2 + x·1001 + y), x and y in thousandths of the shape's width and height.
+// (Older versions read such a code as "float", so files still open there.)
+
+/// The port code for a point pinned at (nx, ny), fractions of the shape's size.
+pub fn pin(nx: f32, ny: f32) -> i32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as i32;
+    -(2 + q(nx) * 1001 + q(ny))
+}
+
+/// The point a pinned port code stands for (None for an ordinary port or floating glue).
+pub fn pinned(port: i32) -> Option<(f32, f32)> {
+    if port > -2 { return None; }
+    let k = -port - 2;
+    let (x, y) = (k / 1001, k % 1001);
+    (x <= 1000).then(|| (x as f32 / 1000.0, y as f32 / 1000.0))
+}
+
+/// The way out of a point on a shape's edge (nx, ny fractions of its size): across the
+/// nearest side of its box.
+fn edge_dir(s: &Shape, nx: f32, ny: f32) -> Vec2 {
+    let d = [(nx, vec2(-1.0, 0.0)), (1.0 - nx, vec2(1.0, 0.0)), (ny, vec2(0.0, -1.0)), (1.0 - ny, vec2(0.0, 1.0))];
+    // on a slanted or round edge, away from the middle
+    let mid = vec2(nx - 0.5, ny - 0.5);
+    let mut v = d.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1).unwrap();
+    if d.iter().all(|x| x.0 > 0.04) && mid.length() > 0.01 { v = axis(mid); }
+    if s.flip_h { v.x = -v.x; }
+    if s.flip_v { v.y = -v.y; }
+    rot(v, s.rot)
+}
+
+/// Shapes whose outline is their box: a floating end slides along their sides.
+fn boxy(s: &Shape) -> bool {
+    if s.rot != 0.0 || library::is_icon(&s.kind) || library::is_textlike(&s.kind) || s.kind == "image" { return false; }
+    library::ports(&s.kind).len() >= 12 || fills_its_box(s)
+}
+
+/// Is the shape's outline (nearly) its whole box: a rectangle, maybe with round corners?
+fn fills_its_box(s: &Shape) -> bool {
+    let polys = outline(s);
+    let Some(poly) = polys.first() else { return false };
+    let area: f32 = (0..poly.len()).map(|i| { let (a, b) = (poly[i], poly[(i + 1) % poly.len()]); a.x * b.y - b.x * a.y }).sum::<f32>().abs() / 2.0;
+    area >= 0.92 * s.w * s.h
+}
+
+/// A floating end on a box-shaped shape, toward `other` (the other end's shape or point), when
+/// the two line up: out of the side that faces it, through the middle of where they overlap, so
+/// the connector runs straight and slides along as either shape moves. None when they don't
+/// overlap (the nearest connection point is used then).
+fn float_on_box(s: &Shape, other: Rect) -> Option<(Pos2, Vec2)> {
+    let r = bbox(s);
+    let gx = (other.min.x - r.max.x).max(r.min.x - other.max.x);
+    let gy = (other.min.y - r.max.y).max(r.min.y - other.max.y);
+    let (oc, rc) = (other.center(), r.center());
+    if gx >= gy {
+        let right = oc.x >= rc.x;
+        let m = (r.height() / 4.0).min(8.0);
+        let (lo, hi) = (r.min.y.max(other.min.y), r.max.y.min(other.max.y));
+        if hi < lo { return None; }
+        let y = ((lo + hi) / 2.0).clamp(r.min.y + m, r.max.y - m);
+        Some((pos2(if right { r.max.x } else { r.min.x }, y), vec2(if right { 1.0 } else { -1.0 }, 0.0)))
+    } else {
+        let down = oc.y >= rc.y;
+        let m = (r.width() / 4.0).min(8.0);
+        let (lo, hi) = (r.min.x.max(other.min.x), r.max.x.min(other.max.x));
+        if hi < lo { return None; }
+        let x = ((lo + hi) / 2.0).clamp(r.min.x + m, r.max.x - m);
+        Some((pos2(x, if down { r.max.y } else { r.min.y }), vec2(0.0, if down { 1.0 } else { -1.0 })))
+    }
+}
+
+/// What an end reaches toward from the other side: its shape's box when it floats on a box,
+/// else its point.
+fn other_area(page: &Page, other: &End, me: &End) -> Rect {
+    match *other {
+        End::Glued { shape, port: -1 } => match page.shape(shape) {
+            Some(s) if boxy(s) => bbox(s),
+            Some(s) => { let (x, y) = s.center(); Rect::from_center_size(pos2(x, y), Vec2::ZERO) }
+            None => Rect::from_center_size(Pos2::ZERO, Vec2::ZERO),
+        },
+        End::Glued { .. } => Rect::from_center_size(resolve_at(page, other, end_hint(page, me)).0, Vec2::ZERO),
+        End::Free { x, y } => Rect::from_center_size(pos2(x, y), Vec2::ZERO),
+    }
+}
+
 /// Resolve an end to a point + outgoing direction (None for free ends).
 pub fn resolve_end(page: &Page, e: &End, other: &End) -> (Pos2, Option<Vec2>) {
+    if let End::Glued { shape, port: -1 } = *e {
+        if let Some(s) = page.shape(shape).filter(|s| boxy(s)) {
+            if let Some((p, d)) = float_on_box(s, other_area(page, other, e)) { return (p, Some(d)); }
+        }
+    }
     let hint = end_hint(page, other);
     let (p, d, _) = resolve_at(page, e, hint);
     (p, d)
 }
 
-/// Resolve an end towards `hint`; also returns the chosen port index (-1 if none).
+/// Resolve an end towards `hint`; also returns the port code in use (a connection point's
+/// index, a pinned point's code, or -1).
 pub fn resolve_at(page: &Page, e: &End, hint: Pos2) -> (Pos2, Option<Vec2>, i32) {
     match *e {
         End::Free { x, y } => (pos2(x, y), None, -1),
         End::Glued { shape, port } => {
             let Some(s) = page.shape(shape) else { return (end_hint(page, e), None, -1) };
+            if let Some((nx, ny)) = pinned(port) {
+                return (l2w(s, pos2(nx * s.w, ny * s.h)), Some(edge_dir(s, nx, ny)), port);
+            }
             let ps = ports(s);
             if ps.is_empty() {
                 let (x, y) = s.center();
@@ -125,8 +292,18 @@ pub fn resolve_at(page: &Page, e: &End, hint: Pos2) -> (Pos2, Option<Vec2>, i32)
                 let p = ps[port as usize];
                 return (p.pos, Some(p.dir), port);
             }
-            // Dynamic glue: choose the port whose direction faces the hint, then nearest.
-            let (i, best) = ps
+            // floating on a box: slide along the side facing the hint (as a pinned point)
+            if boxy(s) {
+                if let Some((p, d)) = float_on_box(s, Rect::from_center_size(hint, Vec2::ZERO)) {
+                    let q = w2c(s, p);
+                    return (p, Some(d), pin(q.x / s.w.max(1e-3) + 0.5, q.y / s.h.max(1e-3) + 0.5));
+                }
+            }
+            // Dynamic glue: choose the port whose direction faces the hint, then nearest — among
+            // the shape's own points (the extra ones are for connecting to by hand), so diagrams
+            // route as they always have.
+            let n = library::ports(&s.kind).len().clamp(1, ps.len());
+            let (i, best) = ps[..n]
                 .iter()
                 .enumerate()
                 .min_by(|a, b| score(a.1, hint).partial_cmp(&score(b.1, hint)).unwrap())
@@ -382,4 +559,74 @@ pub fn preview_fit(s: &Shape, sub: &Page) -> Option<(Rect, f32, Pos2)> {
     let k = (pb.width() / content.width()).min(pb.height() / content.height()).min(1.0);
     let size = content.size() * k;
     Some((content, k, pb.center() - size / 2.0))
+}
+
+#[cfg(test)]
+mod glue_tests {
+    use super::*;
+
+    fn boxes(bx: f32, by: f32) -> Page {
+        let a = Shape { id: 1, kind: "rect".into(), x: 0.0, y: 0.0, w: 120.0, h: 60.0, ..Default::default() };
+        let b = Shape { id: 2, kind: "rect".into(), x: bx, y: by, w: 120.0, h: 60.0, ..Default::default() };
+        let c = Conn { id: 3, from: End::Glued { shape: 1, port: -1 }, to: End::Glued { shape: 2, port: -1 }, routing: Routing::Orthogonal, ..Default::default() };
+        Page { shapes: vec![a, b], conns: vec![c], avoid_shapes: false, ..Default::default() }
+    }
+
+    #[test]
+    fn pinned_points_round_trip() {
+        for (x, y) in [(0.0, 0.0), (1.0, 1.0), (0.25, 1.0), (0.333, 0.0), (1.0, 0.618)] {
+            let (px, py) = pinned(pin(x, y)).unwrap();
+            assert!((px - x).abs() < 0.001 && (py - y).abs() < 0.001);
+        }
+        assert!(pinned(-1).is_none() && pinned(0).is_none() && pinned(11).is_none());
+    }
+
+    #[test]
+    fn floating_ends_line_up_and_slide() {
+        // side by side, overlapping rows: one straight line through the middle of the overlap
+        let p = boxes(300.0, 20.0);
+        let r = route(&p, &p.conns[0]);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!((r[0].y - 40.0).abs() < 0.01 && r[0].x == 120.0 && r[1].x == 300.0);
+        // moving the second box down a little moves the line with it, smoothly
+        let mut last = r[0].y;
+        for k in 1..=30 {
+            let p = boxes(300.0, 20.0 + k as f32);
+            let r = route(&p, &p.conns[0]);
+            assert!((r[0].y - last).abs() <= 0.51, "jumped at {k}: {} -> {}", last, r[0].y);
+            last = r[0].y;
+        }
+        // stacked: out of the bottom, into the top
+        let p = boxes(30.0, 200.0);
+        let r = route(&p, &p.conns[0]);
+        assert_eq!((r[0].y, r.last().unwrap().y), (60.0, 200.0));
+    }
+
+    #[test]
+    fn ends_pinned_on_an_edge_stay_there() {
+        let mut p = boxes(300.0, 200.0);
+        p.conns[0].from = End::Glued { shape: 1, port: pin(1.0, 0.25) };
+        let r = route(&p, &p.conns[0]);
+        assert_eq!(r[0], pos2(120.0, 15.0));
+        // and leave rightward
+        assert!(r[1].x > r[0].x && r[1].y == r[0].y);
+        // an ellipse gets diagonal points too
+        let e = Shape { id: 9, kind: "ellipse".into(), w: 100.0, h: 100.0, ..Default::default() };
+        assert_eq!(ports(&e).len(), 8);
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    #[test]
+    #[ignore]
+    fn print_routes() {
+        let path = std::env::var("NQS").unwrap();
+        let doc: crate::model::Document = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let page = &doc.pages[0];
+        for c in &page.conns {
+            let name = |e: &crate::model::End| match e { crate::model::End::Glued { shape, port } => format!("{}#{}", page.shape(*shape).map(|s| s.text.replace('\n', " ")).unwrap_or_default(), port), _ => "free".into() };
+            println!("{} -> {} : {:?} bends={:?}", name(&c.from), name(&c.to), super::route(page, c).iter().map(|p| (p.x.round(), p.y.round())).collect::<Vec<_>>(), c.bends.is_some());
+        }
+    }
 }
