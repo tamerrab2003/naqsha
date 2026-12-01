@@ -294,11 +294,19 @@ fn ribbon_home(app: &mut App, ui: &mut Ui, pal: &Pal) {
                 egui::Popup::menu(&r).show(|ui| {
                     if ui.button(t("Copy")).clicked() { if let Some(j) = app.clip_json() { ui.ctx().copy_text(j); } }
                     if ui.button(t("Copy as Image")).on_hover_text(t("Copy the selection, or the whole page, as an image")).clicked() { let ctx = ui.ctx().clone(); copy_image(app, &ctx); }
+                    if ui.button(t("Copy Style")).on_hover_text(crate::platform::keys(tr("Copy the selection's colours, lines and text style (⌥⌘C)"))).clicked() { app.copy_style(); ui.close(); }
+                    if ui.add_enabled(app.style_clip.is_some(), egui::Button::new(t("Paste Style"))).on_hover_text(crate::platform::keys(tr("Put the copied style on the selected shapes and connectors (⌥⌘V)"))).clicked() { app.paste_style(); ui.close(); }
                 });
             });
             let on = app.painter_style.is_some();
-            if tb(ui, pal, "painter", "Format Painter", "Copy formatting, then click a shape", on).clicked() {
-                app.painter_style = if on { None } else { app.sel_shapes().first().map(|s| s.style.clone()) };
+            let r = tb(ui, pal, "painter", "Format Painter", "Copy the selection's formatting (colours, lines, text), then click a shape or connector to apply it. Double-click to apply it to several, Esc to stop.", on);
+            if r.double_clicked() {
+                app.painter_style = app.painter_style.take().or_else(|| app.sel_style());
+                app.painter_keep = app.painter_style.is_some();
+            } else if r.clicked() {
+                app.painter_style = if on { None } else { app.sel_style() };
+                app.painter_keep = false;
+                if !on && app.painter_style.is_none() { app.notify(tr("Select a shape or connector to copy its style")); }
             }
         });
     });
@@ -1350,7 +1358,8 @@ pub fn context_menu(app: &mut App, ctx: &egui::Context) {
             if item(ui, "Lock / Unlock", "⌘L", has) { app.toggle_lock(); close = true; }
             if item(ui, if app.sel_shapes().len() >= 2 { "Auto Arrange Selection" } else { "Auto Arrange Page" }, "⇧⌘L", true) { let m = app.last_layout(); app.auto_arrange(m); close = true; }
             if item(ui, "Reset Connector Route", "", app.sel_conns().iter().any(|c| c.bends.is_some())) { app.reset_routes(); close = true; }
-            if item(ui, "Copy Formatting", "", app.sel_shapes().len() == 1) { app.painter_style = app.sel_shapes().first().map(|s| s.style.clone()); close = true; }
+            if item(ui, "Copy Style", "⌥⌘C", has) { app.copy_style(); close = true; }
+            if item(ui, "Paste Style", "⌥⌘V", has && app.style_clip.is_some()) { app.paste_style(); close = true; }
             ui.separator();
             let single = if app.sel_shapes().len() == 1 && app.sel_conns().is_empty() { Some(app.sel_shapes()[0].clone()) } else { None };
             if let Some(s) = &single {
@@ -1699,8 +1708,14 @@ pub fn shortcuts(app: &mut App, ctx: &egui::Context) {
     // clipboard events arrive even while nothing is focused
     let events = ctx.input(|i| i.events.clone());
     let typing = ctx.egui_wants_keyboard_input() || app.edit.is_some();
+    // ⌥⌘C / ⌥⌘V are Copy Style / Paste Style: not the clipboard
+    let alt = ctx.input(|i| i.modifiers.alt);
     for e in &events {
         match e {
+            // (egui turns these keys into clipboard events, so that's where they arrive)
+            egui::Event::Copy if alt && !typing => app.copy_style(),
+            egui::Event::Paste(_) if alt && !typing => app.paste_style(),
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if alt => {}
             egui::Event::Copy if !typing => { if let Some(j) = app.clip_json() { ctx.copy_text(j); } }
             egui::Event::Cut if !typing => { if let Some(j) = app.clip_json() { ctx.copy_text(j); app.delete_sel(); } }
             egui::Event::Paste(t) if !typing => app.paste_str(t),
@@ -1756,7 +1771,7 @@ pub fn shortcuts(app: &mut App, ctx: &egui::Context) {
     let none = egui::Modifiers::NONE;
     if sc(none, Key::Delete) || sc(none, Key::Backspace) { app.delete_sel(); }
     if app.ctx_menu.is_some() && sc(none, Key::Escape) { app.ctx_menu = None; }
-    if sc(none, Key::Escape) { if app.painter_style.is_some() { app.painter_style = None; } else if app.tool != Tool::Pointer { app.tool = Tool::Pointer; } else { app.sel.clear(); } }
+    if sc(none, Key::Escape) { if app.painter_style.is_some() { app.painter_style = None; app.painter_keep = false; } else if app.tool != Tool::Pointer { app.tool = Tool::Pointer; } else { app.sel.clear(); } }
     if sc(none, Key::Enter) && app.sel.len() == 1 { let id = app.sel[0]; let conn = app.page().conn(id).is_some(); canvas::start_edit(app, id, conn, None); }
     if app.sel.len() != 1 || app.page().shape(app.sel[0]).is_none() {
         if sc(none, Key::V) { app.tool = Tool::Pointer; }
@@ -1878,7 +1893,9 @@ pub fn menu_command(app: &mut App, ui: &mut Ui, id: &str) {
         "copy_image" => copy_image(app, &ctx),
         "delete" => app.delete_sel(),
         "select_all" => app.select_all(),
-        "painter" => app.painter_style = app.sel_shapes().first().map(|s| s.style.clone()),
+        "painter" => { app.painter_style = app.sel_style(); app.painter_keep = false; }
+        "copy_style" => app.copy_style(),
+        "paste_style" => app.paste_style(),
         "zoom_in" => app.zoom_center(1.25),
         "zoom_out" => app.zoom_center(0.8),
         "zoom_100" => app.set_zoom(1.0),

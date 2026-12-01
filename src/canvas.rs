@@ -822,11 +822,18 @@ fn end_drag(app: &mut App, z: f32) {
 }
 
 fn click(app: &mut App, hit: Hit, wp: Pos2, shift: bool) {
-    if let (Some(st), Hit::Shape(id)) = (app.painter_style.clone(), hit) {
-        app.checkpoint();
-        if let Some(s) = app.page_mut().shape_mut(id) { s.style = st; }
-        app.painter_style = None;
-        return;
+    if let Some(clip) = app.painter_style.clone() {
+        match hit {
+            Hit::Shape(id) | Hit::Conn(id) => {
+                app.checkpoint();
+                app.put_style(&clip, id);
+                // a double-clicked painter stays on for more clicks (Esc or the button ends it)
+                if !app.painter_keep { app.painter_style = None; }
+                return;
+            }
+            // clicking empty page ends a one-off paint
+            _ => if !app.painter_keep { app.painter_style = None; },
+        }
     }
     match app.tool {
         Tool::Text => {

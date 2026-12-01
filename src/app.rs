@@ -16,6 +16,26 @@ pub enum Tool { Pointer, Connector, Text, Pan }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Mode { System, Light, Dark }
 
+/// Formatting copied from a shape or a connector, to put on others.
+#[derive(Clone, Debug)]
+pub struct StyleClip {
+    pub style: Style,
+    /// From a connector: its arrowheads and routing go to other connectors too.
+    pub conn: Option<(Arrow, Arrow, Routing)>,
+}
+
+impl StyleClip {
+    /// A shape's formatting onto a shape, or a connector's onto a connector: all of it. Across
+    /// the two only what both have (line, text and opacity), so a connector doesn't take a
+    /// shape's fill away, nor a shape a connector's arrowheads.
+    pub fn onto(&self, st: &mut Style, same_kind: bool) {
+        if same_kind { *st = self.style.clone(); return; }
+        let s = &self.style;
+        (st.stroke, st.width, st.dash, st.text, st.font_size) = (s.stroke, s.width, s.dash, s.text, s.font_size);
+        (st.bold, st.italic, st.mono, st.opacity) = (s.bold, s.italic, s.mono, s.opacity);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab { File, Home, Insert, Design, Arrange, View, Pro }
 
@@ -170,7 +190,11 @@ pub struct App {
     pub guides: Vec<(Pos2, Pos2)>,
     pub glue: Option<(Id, i32)>,
     pub edit: Option<Edit>,
-    pub painter_style: Option<Style>,
+    /// Format Painter: the formatting it carries (`painter_keep`: stays on for several clicks).
+    pub painter_style: Option<StyleClip>,
+    pub painter_keep: bool,
+    /// Copy Style / Paste Style (⌥⌘C / ⌥⌘V).
+    pub style_clip: Option<StyleClip>,
     pub tab: Tab,
     pub search: String,
     pub images: HashMap<Id, (usize, TextureHandle)>,
@@ -249,7 +273,7 @@ impl App {
     pub fn new(set: Settings, recovery: Option<Document>) -> Self {
         App {
             doc: Document::default(), pi: 0, sel: vec![], tool: Tool::Pointer, zoom: 1.0, pan: vec2(40.0, 40.0), fit_pending: true, set, path: None, dirty: false,
-            undo: vec![], redo: vec![], coalesce: None, drag: Drag::None, hover: None, guides: vec![], glue: None, edit: None, painter_style: None,
+            undo: vec![], redo: vec![], coalesce: None, drag: Drag::None, hover: None, guides: vec![], glue: None, edit: None, painter_style: None, painter_keep: false, style_clip: None,
             tab: Tab::Home, search: String::new(), images: HashMap::new(), toast: None, modal: None, open_path_pending: None, allow_close: false, renaming: None,
             last_title: String::new(), recovery, pal: theme::LIGHT, ctx_menu: None, offer_gallery: false, ctx_menu_page: 0, ctx_menu_t: 0.0, stencil_drag: None, canvas_rect: Rect::NOTHING, mouse_world: None, paste_count: 0.0, now: 0.0, imported_name: None, user_lib: vec![], user_lib_loaded: false, thumbs: HashMap::new(), nav: vec![], focus_shape: None, spawn: vec![], picked: vec![], asks: vec![], ask_seq: 0, want_close: false, focused: false, menu_queue: vec![], gallery: Gallery::default(), viewer: false, present: None, story_tab: false, story_step: None, story_play: None, video_opts: Default::default(), video_job: None, tab_shown: usize::MAX, live: HashMap::new(),
         }
@@ -800,6 +824,40 @@ impl App {
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).or_else(|| self.imported_name.clone()).unwrap_or_else(|| tr("Untitled").into());
         name
     }
+    /// The formatting of the first selected shape, or else connector.
+    pub fn sel_style(&self) -> Option<StyleClip> {
+        if let Some(s) = self.sel_shapes().first() { return Some(StyleClip { style: s.style.clone(), conn: None }); }
+        self.sel_conns().first().map(|c| StyleClip { style: c.style.clone(), conn: Some((c.arrow_start, c.arrow_end, c.routing)) })
+    }
+
+    /// Copy Style: remember the selection's formatting.
+    pub fn copy_style(&mut self) {
+        match self.sel_style() {
+            Some(c) => { self.style_clip = Some(c); self.notify(tr("Style copied: select shapes or connectors and Paste Style (⌥⌘V)")); }
+            None => self.notify(tr("Select a shape or connector to copy its style")),
+        }
+    }
+
+    /// Paste Style: put the copied formatting on every selected shape and connector.
+    pub fn paste_style(&mut self) {
+        let Some(clip) = self.style_clip.clone() else { self.notify(tr("Copy a style first (⌥⌘C)")); return };
+        let ids = self.sel.clone();
+        if ids.is_empty() { return; }
+        self.checkpoint();
+        for id in ids { self.put_style(&clip, id); }
+    }
+
+    /// Put copied formatting on one shape or connector (unless it's locked).
+    pub fn put_style(&mut self, clip: &StyleClip, id: Id) {
+        let page = self.page_mut();
+        if let Some(s) = page.shape_mut(id) {
+            if !s.locked { clip.onto(&mut s.style, clip.conn.is_none()); }
+        } else if let Some(c) = page.conn_mut(id) {
+            clip.onto(&mut c.style, clip.conn.is_some());
+            if let Some((a, b, r)) = clip.conn { (c.arrow_start, c.arrow_end, c.routing) = (a, b, r); }
+        }
+    }
+
     pub fn add_recent(&mut self, p: &std::path::Path) {
         let s = p.to_string_lossy().to_string();
         self.set.recent.retain(|r| r != &s);
@@ -1253,4 +1311,49 @@ pub fn foreign_bytes(doc: &Document, path: &std::path::Path) -> Result<Vec<u8>, 
 
 pub fn mode_name(m: crate::layout::Mode) -> &'static str {
     match m { crate::layout::Mode::TopDown => "tb", crate::layout::Mode::LeftRight => "lr", crate::layout::Mode::Grid => "grid" }
+}
+
+#[cfg(test)]
+mod style_clip_tests {
+    use super::*;
+
+    #[test]
+    fn styles_go_across_without_taking_what_doesnt_fit() {
+        let shape = Style { fill: Some(Col([255, 0, 0, 255])), stroke: Some(Col([0, 0, 255, 255])), width: Some(3.0), bold: true, font_size: Some(18.0), ..Default::default() };
+        let line = Style { stroke: Some(Col([0, 128, 0, 255])), dash: Dash::Dashed, width: Some(2.0), ..Default::default() };
+        // shape onto shape: everything, fill included
+        let mut t = Style::default();
+        StyleClip { style: shape.clone(), conn: None }.onto(&mut t, true);
+        assert_eq!(t.fill, shape.fill);
+        // connector onto shape: the line and text, but the shape keeps its fill
+        let mut t = Style { fill: Some(Col([1, 2, 3, 255])), ..Default::default() };
+        StyleClip { style: line.clone(), conn: Some((Arrow::None, Arrow::None, Routing::Orthogonal)) }.onto(&mut t, false);
+        assert_eq!((t.fill, t.stroke, t.dash), (Some(Col([1, 2, 3, 255])), line.stroke, Dash::Dashed));
+        // shape onto connector: bold text and its line, no fill
+        let mut t = Style::default();
+        StyleClip { style: shape.clone(), conn: None }.onto(&mut t, false);
+        assert!(t.bold && t.fill.is_none() && t.width == Some(3.0));
+    }
+
+    #[test]
+    fn copy_and_paste_a_style() {
+        let mut a = App::new(Settings::default(), None);
+        let page = a.page_mut();
+        page.shapes = vec![
+            Shape { id: 1, kind: "rect".into(), w: 80.0, h: 40.0, style: Style { fill: Some(Col([250, 200, 0, 255])), bold: true, width: Some(4.0), ..Default::default() }, ..Default::default() },
+            Shape { id: 2, kind: "rect".into(), x: 200.0, w: 80.0, h: 40.0, ..Default::default() },
+            Shape { id: 3, kind: "ellipse".into(), x: 400.0, w: 80.0, h: 40.0, locked: true, ..Default::default() },
+        ];
+        a.sel = vec![1];
+        a.copy_style();
+        a.sel = vec![2, 3];
+        a.paste_style();
+        assert_eq!(a.page().shape(2).unwrap().style.fill, Some(Col([250, 200, 0, 255])));
+        assert!(a.page().shape(2).unwrap().style.bold);
+        // locked shapes keep theirs
+        assert!(a.page().shape(3).unwrap().style.fill.is_none());
+        // and it undoes in one step
+        a.do_undo();
+        assert!(a.page().shape(2).unwrap().style.fill.is_none());
+    }
 }

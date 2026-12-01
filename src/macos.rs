@@ -80,6 +80,7 @@ pub fn install_app_delegate() {
 // ------------------------------------------------------------------ menu bar
 
 fn cmd(k: Code) -> Option<Accelerator> { Some(Accelerator::new(Modifiers::META, k)) }
+fn cmd_alt(k: Code) -> Option<Accelerator> { Some(Accelerator::new(Modifiers::META | Modifiers::ALT, k)) }
 fn cmd_shift(k: Code) -> Option<Accelerator> { Some(Accelerator::new(Modifiers::META | Modifiers::SHIFT, k)) }
 fn item(id: &str, text: &str, acc: Option<Accelerator>) -> MenuItem { MenuItem::with_id(id, text, true, acc) }
 
@@ -141,6 +142,9 @@ pub fn install_menu(recent: &[String]) -> Option<Box<dyn std::any::Any>> {
         &item("delete", "Delete", None),
         &sep(),
         &item("select_all", "Select All", None),
+        &sep(),
+        &item("copy_style", "Copy Style", cmd_alt(Code::KeyC)),
+        &item("paste_style", "Paste Style", cmd_alt(Code::KeyV)),
         &item("painter", "Format Painter", None),
     ]).ok()?;
 
