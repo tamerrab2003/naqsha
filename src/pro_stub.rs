@@ -18,7 +18,7 @@ const PAGE: &str = "https://nixpx.com/naqsha#pro";
 pub fn active(_app: &App) -> bool { false }
 
 /// One line about the licence, for About.
-pub fn status_line(_app: &App) -> String { "Free edition".into() }
+pub fn status_line(_app: &App) -> String { if cfg!(feature = "store") { "Mac App Store edition".into() } else { "Free edition".into() } }
 
 /// Per-frame housekeeping (licence checks finishing in the background, …).
 pub fn frame(_app: &mut App, _ctx: &egui::Context) {}
@@ -70,6 +70,8 @@ pub fn ext_dialog(_app: &mut App, _ui: &mut Ui, _pal: &Pal, _name: &str) -> bool
 
 /// The Pro part of the Export Video dialog: here, what Pro would add.
 pub fn video_options(_app: &mut App, ui: &mut Ui, pal: &Pal) {
+    // (the App Store edition doesn't point to purchases outside the store)
+    if cfg!(feature = "store") { return; }
     ui.horizontal(|ui| {
         ui.label(RichText::new("Naqsha Pro").strong().color(pal.accent));
         if ui.link("Learn more").clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(PAGE)); }

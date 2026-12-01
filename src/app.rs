@@ -42,6 +42,10 @@ pub struct Settings {
     pub animate: bool,
     /// Interface language (a code from i18n::LANGS; empty: the system's).
     pub lang: String,
+    /// macOS: the sandbox's permission to reopen recent files and stencil folders after a
+    /// restart (security-scoped bookmarks, hex, by path). See `macos::bookmark`.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub bookmarks: HashMap<String, String>,
 }
 
 /// A Naqsha Pro licence as last confirmed by the store, and the trial. Plain data: the logic that
@@ -71,7 +75,7 @@ pub struct ProLicense {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::System, grid: true, rulers: true, snap: true, guides: true, show_left: true, show_right: true, grid_size: 20.0, recent: vec![], routing: Routing::Orthogonal, stencil_dirs: vec![], layout: "tb".into(), pro: ProLicense::default(), animate: true, lang: String::new() }
+        Settings { mode: Mode::System, grid: true, rulers: true, snap: true, guides: true, show_left: true, show_right: true, grid_size: 20.0, recent: vec![], routing: Routing::Orthogonal, stencil_dirs: vec![], layout: "tb".into(), pro: ProLicense::default(), animate: true, lang: String::new(), bookmarks: HashMap::new() }
     }
 }
 
@@ -389,6 +393,7 @@ impl App {
     fn add_stencil_dir(&mut self, dir: PathBuf) {
         let d = dir.to_string_lossy().to_string();
         if !self.set.stencil_dirs.contains(&d) { self.set.stencil_dirs.push(d.clone()); }
+        self.remember_access(&dir);
         let before = self.user_lib.iter().map(|g| g.icons.len()).sum::<usize>();
         self.load_user_lib();
         let n = self.user_lib.iter().map(|g| g.icons.len()).sum::<usize>() - before.min(self.user_lib.iter().map(|g| g.icons.len()).sum::<usize>());
@@ -800,6 +805,22 @@ impl App {
         self.set.recent.retain(|r| r != &s);
         self.set.recent.insert(0, s);
         self.set.recent.truncate(8);
+        self.remember_access(p);
+    }
+
+    /// Keep the right to open `p` again after a restart (the Mac App Store sandbox only lets
+    /// the app reach files the user picked, and only until it quits), and forget the ones
+    /// for paths no longer listed.
+    pub fn remember_access(&mut self, p: &std::path::Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let s = p.to_string_lossy().to_string();
+            if let Some(b) = crate::macos::bookmark::make(p) { self.set.bookmarks.insert(s, b); }
+            let keep: Vec<String> = self.set.recent.iter().chain(self.set.stencil_dirs.iter()).cloned().collect();
+            self.set.bookmarks.retain(|k, _| keep.contains(k));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = p;
     }
     pub fn load_path(&mut self, path: PathBuf) {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string());

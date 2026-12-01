@@ -3,7 +3,7 @@
 //! state at the current time, the GIF export bakes frames over one loop, and the SVG export
 //! writes the same motion as CSS keyframes.
 use crate::model::*;
-use egui::{Pos2, Vec2};
+use egui::Pos2;
 
 /// Speeds offered in the format pane.
 pub const SPEEDS: [(f32, &str); 3] = [(0.5, "Slow"), (1.0, "Normal"), (2.0, "Fast")];

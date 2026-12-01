@@ -381,6 +381,10 @@ fn setup(cc: &eframe::CreationContext<'_>, start: Start) -> shell::Shell {
     #[cfg(target_arch = "wasm32")]
     if let Some(l) = files::web::param("lang") { set.lang = i18n::pick(&l).to_string(); }
     i18n::set(&set.lang);
+    // the sandbox (Mac App Store) forgets which files the user picked when the app quits:
+    // take back the access kept for recent files and stencil folders
+    #[cfg(target_os = "macos")]
+    for b in set.bookmarks.values() { macos::bookmark::resume(b); }
     // unsaved untitled diagrams from last session (one per window)
     let mut recovered: Vec<model::Document> = if matches!(start, Start::Nothing) {
         cc.storage.and_then(|s| eframe::get_value::<Vec<model::Document>>(s, "recovery_all"))

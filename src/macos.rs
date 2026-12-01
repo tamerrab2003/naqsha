@@ -244,3 +244,32 @@ pub fn take_menu_events() -> Vec<String> {
     while let Ok(ev) = MenuEvent::receiver().try_recv() { out.push(ev.id.0.clone()); }
     out
 }
+
+
+// ------------------------------------------------------------------ sandbox bookmarks
+
+/// Security-scoped bookmarks: how a sandboxed app (the Mac App Store edition) keeps the right
+/// to open a file or folder the user picked, across restarts. Outside the sandbox they are
+/// harmless: making and resolving them just works.
+pub mod bookmark {
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSData, NSString, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions, NSURL};
+    use std::path::Path;
+
+    /// A bookmark for `path`, as hex (None if macOS won't make one).
+    pub fn make(path: &Path) -> Option<String> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let data = url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(NSURLBookmarkCreationOptions::WithSecurityScope, None, None).ok()?;
+        Some(data.to_vec().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// Open the access a bookmark keeps (for the rest of this run).
+    pub fn resume(hex: &str) {
+        let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+        if bytes.is_empty() { return; }
+        let data = NSData::with_bytes(&bytes);
+        let mut stale = Bool::NO;
+        let url = unsafe { NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(&data, NSURLBookmarkResolutionOptions::WithSecurityScope, None, &mut stale) };
+        if let Ok(url) = url { unsafe { url.startAccessingSecurityScopedResource(); } }
+    }
+}

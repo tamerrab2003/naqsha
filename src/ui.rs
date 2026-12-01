@@ -187,7 +187,7 @@ pub fn top(app: &mut App, ui: &mut Ui) {
     egui::Panel::top("tabs").exact_size(30.0).frame(egui::Frame::new().fill(pal.chrome).inner_margin(Margin { left: 10, right: 10, top: 2, bottom: 0 })).show(ui, |ui| {
         ui.with_layout(crate::i18n::row_layout(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (t, n) in [(Tab::File, "File"), (Tab::Home, "Home"), (Tab::Insert, "Insert"), (Tab::Design, "Design"), (Tab::Arrange, "Arrange"), (Tab::View, "View"), (Tab::Pro, "Pro")] {
+            for (t, n) in [(Tab::File, "File"), (Tab::Home, "Home"), (Tab::Insert, "Insert"), (Tab::Design, "Design"), (Tab::Arrange, "Arrange"), (Tab::View, "View"), (Tab::Pro, "Pro")].into_iter().filter(|(t, _)| !(cfg!(feature = "store") && *t == Tab::Pro)) {
                 let on = app.tab == t;
                 let (rect, r) = ui.allocate_exact_size(vec2(70.0, 28.0), Sense::click());
                 if on {
@@ -271,7 +271,7 @@ fn ribbon_file(app: &mut App, ui: &mut Ui, pal: &Pal) {
     }); }
     group(ui, pal, "About", |ui| {
         if big(ui, pal, "info", "About", "About Naqsha").clicked() { app.modal = Some(Modal::About); }
-        if !crate::files::WEB && big(ui, pal, "star", "Pro", "Naqsha Pro: licence, trial and plans").clicked() { app.modal = Some(Modal::Pro); }
+        if !crate::files::WEB && !cfg!(feature = "store") && big(ui, pal, "star", "Pro", "Naqsha Pro: licence, trial and plans").clicked() { app.modal = Some(Modal::Pro); }
         if big(ui, pal, "keyboard", "Shortcuts", "Keyboard shortcuts").clicked() { app.modal = Some(Modal::Shortcuts); }
     });
 }

@@ -50,6 +50,9 @@ ureq = { version = "3", optional = true, default-features = false, features = ["
 [features]
 # Naqsha Pro: needs the private pro/ module (git submodule); official builds turn this on
 pro = ["dep:ureq", "dep:rust_xlsxwriter", "dep:pdf-writer", "dep:calamine"]
+# The Mac App Store edition (./build-appstore.sh): no Pro, nothing that sells it (App Store
+# rules: purchases inside the app go through Apple), and sandbox-safe file access.
+store = []
 
 # the browser version (nixpx.com/naqsha/app)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
