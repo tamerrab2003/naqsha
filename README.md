@@ -4,11 +4,11 @@
 
 # Naqsha
 
-**Diagramming and architecture for macOS, Windows, Linux, the browser and your Office documents: flowcharts, cloud and solution architecture, CI/CD pipelines, Node-RED flows and moving diagrams, Visio and draw.io files. In 17 languages, Arabic and right-to-left included.**
+**Diagramming and architecture for macOS, Windows, Linux, the browser and your Office documents: flowcharts, cloud and solution architecture, CI/CD pipelines, Node-RED flows, moving and isometric diagrams, step-by-step stories and video, Visio and draw.io files. In 17 languages, Arabic and right-to-left included.**
 
 *naqsha* (نقشه): a plan, a map, a blueprint.
 
-[Download](../../releases/latest) · [Open in browser](https://nixpx.com/naqsha/app) · [Build from source](#build-from-source) · [Features](#features) · [Languages](#languages) · [File formats](#open-and-save-any-format) · [Roadmap](#roadmap)
+[Download](../../releases/latest) · [Open in browser](https://nixpx.com/naqsha/app) · [Build from source](#build-from-source) · [Features](#features) · [What's new](#new-in-012) · [Languages](#languages) · [File formats](#open-and-save-any-format) · [Roadmap](#roadmap)
 
 ![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0F0F1A?logo=apple&logoColor=white)
 ![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0F0F1A?logo=windows&logoColor=white)
@@ -34,6 +34,17 @@
 - **Built for architects and DevOps engineers.** It comes with C4, cloud and enterprise-integration stencils, and with templates for solution architecture packs, GitOps and environment promotion. It also imports GitHub Actions, GitLab CI, Azure Pipelines, Bitbucket Pipelines and Jenkins definitions straight into diagrams.
 - **In your language.** The whole app speaks 17 languages, and Arabic, Persian and Urdu get a mirrored, right-to-left layout. Diagrams mix Arabic, Hindi, Thai, Chinese, Japanese and Latin text, on screen and in exports.
 - **Large systems stay readable.** Any shape can open its own page (a sub-diagram) and shows a live preview of it, so an overview stays clean while the detail is one click away.
+- **Diagrams that explain themselves.** Messages and files travel along the lines, a story builds the picture up step by step, and the whole thing exports as a video. Show it flat, isometric, or as a glowing blueprint.
+
+## New in 0.12
+
+- **Moving items on connectors.** A line can carry real shapes, not just dots: an envelope, a document, a `JSON` tag, a parcel, any shape in the library, one after another. Set the gap between them or how many are on the line. [More below](#things-that-travel-along-the-line).
+- **Blueprint.** A drafting-table look for the whole app (View › Blueprint) and a Blueprint theme for pages (Design › Themes).
+- **Copy Style and Paste Style** (⌥⌘C / ⌥⌘V), and a Format Painter that works on connectors too, moving items included.
+- **Smoother connectors.** Drop an end anywhere on a shape's edge and it stays there; lines between boxes stay straight as you move them; more connection points on every shape.
+- **A getting-started tour** on first launch, and any time from Help › Getting Started.
+
+New in 0.11: **isometric diagrams** (View › Isometric) and scrolling page tabs. See [Releases](../../releases) for every version.
 
 ## Features
 
@@ -45,6 +56,7 @@
 - 180 shapes in 10 searchable stencil groups: basic, flowchart, network, UML and data, containers and swimlanes, cloud infrastructure, cloud zones, enterprise integration, CI/CD and DevOps, architecture artifacts (C4, ADRs, risks, requirements)
 - Your own SVG icon folders as stencils, e.g. a cloud vendor's official icon pack
 - Right-angle, straight and curved connectors with glue, AutoConnect, line jumps and routing around shapes
+- Connection points on every side, and ends that pin anywhere along an edge or slide to keep a line straight
 - Drag any connector segment to reroute it by hand
 - Auto Arrange: layered top-down or left-to-right, grid, containers and swimlanes
 
@@ -55,9 +67,10 @@
 - Multiple pages, layers, groups, containers and swimlanes
 - Sub-diagrams with live previews, breadcrumbs and Back (⌘↑)
 - Shape data (key/value fields) on any shape or connector
-- Themes, quick styles, Format Painter, light and dark mode. Text stays readable on any fill.
+- Themes, quick styles, Copy Style / Paste Style, Format Painter, and light, dark and Blueprint looks. Text stays readable on any fill.
 - Multiple windows, one per diagram
 - Crash recovery and an unsaved-changes prompt
+- A getting-started tour (Help › Getting Started)
 
 </td>
 </tr>
@@ -67,14 +80,14 @@
 
 <img src="docs/images/gallery.png" alt="The New Diagram gallery with categories and live template previews" width="100%">
 
-18 built-in templates. You can also save your own diagrams as templates (File › Save as Template).
+19 built-in templates. You can also save your own diagrams as templates (File › Save as Template).
 
 | Category | Templates |
 |---|---|
 | Solution architecture | Solution Architecture Pack (overview with 5 linked pages) · C4 System Context · C4 Containers · Decisions, Risks & Requirements · Enterprise Integration |
 | Cloud & infrastructure | Three-Tier Web App · Microservices & Events · Data Platform · Network & Security Zones |
 | CI/CD & DevOps | CI/CD Pipeline · GitOps Delivery · Environment Promotion · Infrastructure as Code |
-| Software design | Sequence Diagram · Data Model (ER) |
+| Software design | Sequence Diagram · Data Model (ER) · How a Request Travels (isometric, with a story) |
 | Flowchart | Basic Flowchart · Cross-Functional (swimlanes) · Blank |
 
 ### Turn a pipeline file into a diagram
@@ -95,6 +108,28 @@ Open or drop a CI/CD definition and Naqsha draws it:
 Make product flow along a line, data run along a link, a pump spin or an alarm blink. Animations play in the editor (View › Play), export as an animated GIF for slides and email, and stay animated in SVG for web pages.
 
 <img src="docs/images/production-line.gif" alt="A beverage bottling line in Naqsha: product flows along the conveyors and the bottleneck machine glows" width="100%">
+
+### Things that travel along the line
+
+<img src="docs/images/moving-items.gif" alt="An order flow in Naqsha: a POST /order tag travels from the app to the API gateway, an order tag and a lock to the Orders service, documents to the database, an OrderPlaced event to the event bus and envelopes to the email service" width="100%">
+
+Choose **Moving dots** for a connector, then under **Animation › Moving items** turn the dot into any shape: an envelope, a document, a database, a `JSON` tag. Add more and they leave in turn. Give each a label, size, fill and outline, and set the **spacing** as a gap or as a number on the line. Or draw any shapes, select them with the connector and choose **Send along the connector**. Copy Style and the Format Painter carry it all to other connectors.
+
+### Tell it as a story
+
+Give a page a **story** (View › Story): steps in which shapes appear, connectors draw themselves, items travel, numbers count up and alarms go off, each with a caption. Present it full screen (View › Present) with the arrow keys or a clicker, or export it as an **MP4 video**, tall for TikTok, Reels and Shorts or wide for YouTube and LinkedIn.
+
+### Isometric
+
+<img src="docs/images/isometric.png" alt="A microservices architecture shown isometric: services and databases stand as blocks on a tilted plate, with the gateway, clients and event bus around it" width="100%">
+
+**View › Isometric** stands a page up in 2.5D: shapes become blocks, icons stand on tiles with their names in pills, containers become plates. You keep editing the flat page; Present and the image, PDF and video exports use the isometric picture.
+
+### Blueprint
+
+<img src="docs/images/blueprint.png" alt="Naqsha in the Blueprint appearance: navy panels and cyan accents, with a CI/CD pipeline drawn as glowing cyan outlines on a dark grid" width="100%">
+
+**View › Blueprint** gives the whole app a drafting-table look. **Design › Themes › Blueprint** gives a page the same look, so it carries into exports.
 
 ### Node-RED
 
@@ -187,13 +222,14 @@ Shown with Mac keys. On Windows and Linux, ⌘ is Ctrl, ⌥ is Alt and ⇧ is Sh
 | Duplicate | ⌘D or ⌥-drag | Group / Ungroup | ⌘G / ⇧⌘G |
 | Edit text | Double-click, or just type | Front / Back | ⇧⌘] / ⇧⌘[ |
 | Fit page / 100% | ⌘1 / ⌘0 | Lock | ⌘L |
-| Cancel a drag, close a menu | Esc | All shortcuts | Help menu |
+| Copy Style / Paste Style | ⌥⌘C / ⌥⌘V | Previous / next page | ⌥⌘← / ⌥⌘→ |
+| Cancel a drag, close a menu | Esc | All shortcuts | ⌘/ |
 
 ## Command line
 
 ```bash
 naqsha --export in.vsdx out.drawio          # convert between .nqs, .vsdx, .drawio
-naqsha --export in.nqs out.pdf 2 --dark      # page 2 as PDF / PNG / SVG, optionally dark
+naqsha --export in.nqs out.pdf 2 --dark      # page 2 as PDF / PNG / SVG, optionally --dark or --blueprint
 naqsha --export .github/workflows/ci.yml ci.png
 naqsha --export line.nqs line.gif            # one loop of the page's animations as a GIF
 naqsha --arrange lr in.drawio out.nqs        # auto-arrange: tb | lr | grid
@@ -249,6 +285,10 @@ src/library.rs     stencils and shape geometry
 src/userlib.rs     SVG stencil folders
 src/ui.rs          ribbon, panels, format pane, dialogs, shortcuts
 src/export.rs      SVG / PNG / PDF export
+src/anim.rs        animations: flow, moving dots and items, glow, pulse…
+src/story.rs       stories: steps, captions, presenting; video.rs makes the MP4
+src/iso.rs         the isometric picture
+src/guide.rs       the getting-started tour
 src/formats/       vsdx.rs · drawio.rs · svgin.rs · pipeline.rs
 src/macos.rs       native menu bar, Finder integration
 src/platform.rs    per-OS glue: shortcut names, data folders
