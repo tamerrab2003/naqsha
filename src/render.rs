@@ -500,6 +500,12 @@ pub fn draw_conn(cx: &Ctx, out: &mut Vec<EShape>, c: &Conn, pts_w: Vec<Pos2>, pa
                     out.push(EShape::Path(PathShape::line(piece, PathStroke::new(sw, moving))));
                 }
             }
+            Anim::Dots if !c.carry.is_empty() => {
+                let sp = anim::carry_spacing(c);
+                for (k, p, fade) in anim::carried(&pts, sp * z, c.carry.len(), anim::carry_travel(c, t) * z) {
+                    carried_item(cx, out, &c.carry[k], v.w(p), fade);
+                }
+            }
             Anim::Dots => {
                 let (gap, r) = anim::dot_spacing(width);
                 for p in anim::dots(&pts, gap * z, anim::travel(a, width, ph) * z) { out.push(EShape::circle_filled(p, r * z, moving)); }
@@ -511,6 +517,17 @@ pub fn draw_conn(cx: &Ctx, out: &mut Vec<EShape>, c: &Conn, pts_w: Vec<Pos2>, pa
     head(out, c.arrow_start, tip_start, dir_start, size, col, page_bg, sw);
     if with_text { out.extend(conn_label(cx, c, &pts_w, page_bg)); }
     pts_w
+}
+
+/// One of a connector's carried items, drawn upright and centred on `at` (world coords).
+pub fn carried_item(cx: &Ctx, out: &mut Vec<EShape>, item: &Shape, at: Pos2, fade: f32) {
+    if fade <= 0.01 { return; }
+    let mut s = item.clone();
+    s.x = at.x - s.w / 2.0;
+    s.y = at.y - s.h / 2.0;
+    s.rot = 0.0;
+    s.style.opacity = Some(s.style.opacity.unwrap_or(1.0) * fade);
+    draw_shape(cx, out, &s, true);
 }
 
 pub fn conn_label(cx: &Ctx, c: &Conn, pts_w: &[Pos2], page_bg: Color32) -> Vec<EShape> {

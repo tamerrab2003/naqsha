@@ -964,9 +964,13 @@ fn paint(app: &mut App, ui: &Ui, painter: &egui::Painter, v: &View, crect: Rect)
         render::draw_shape(&cx, &mut out, s, editing != Some((s.id, false)) && !render::label_drawn_last(s));
     }
     let mut dots: Vec<(Pos2, Color32, f32)> = vec![];
+    // story steps that send something along a connector that carries items send its first item
+    let mut sent: Vec<(Shape, Pos2)> = vec![];
     for (ci, route) in render::page_routes(page) {
         let c = &page.conns[ci];
-        if let Some((_, f)) = fx.dots.iter().find(|d| d.0 == c.id) {
+        if let (Some((_, f)), Some(item)) = (fx.dots.iter().find(|d| d.0 == c.id), c.carry.first()) {
+            sent.push((item.clone(), crate::anim::point_at(&route, *f)));
+        } else if let Some((_, f)) = fx.dots.iter().find(|d| d.0 == c.id) {
             let col = c.style.anim_color.map(to_c32).unwrap_or(pal.accent);
             dots.push((v.s(crate::anim::point_at(&route, *f)), col, c.style.width.unwrap_or(1.5)));
         }
@@ -976,6 +980,7 @@ fn paint(app: &mut App, ui: &Ui, painter: &egui::Painter, v: &View, crect: Rect)
         let route = match drawing { Some(f) if f <= 0.002 => continue, Some(f) => crate::anim::cut(&route, f), None => route };
         render::draw_conn(&cx, &mut out, c, route, page_bg, editing != Some((c.id, true)) && drawing.is_none());
     }
+    for (item, p) in &sent { render::carried_item(&cx, &mut out, item, *p, 1.0); }
     // dots sent along connectors: a soft halo and a bright core
     for (p, col, w) in dots {
         let r = (w * 1.6 + 4.0) * z;

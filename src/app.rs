@@ -66,6 +66,8 @@ pub struct Settings {
     /// restart (security-scoped bookmarks, hex, by path). See `macos::bookmark`.
     #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub bookmarks: HashMap<String, String>,
+    /// The getting-started tour has been shown (it opens by itself until then).
+    pub guide_seen: bool,
 }
 
 /// A Naqsha Pro licence as last confirmed by the store, and the trial. Plain data: the logic that
@@ -95,7 +97,7 @@ pub struct ProLicense {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::System, grid: true, rulers: true, snap: true, guides: true, show_left: true, show_right: true, grid_size: 20.0, recent: vec![], routing: Routing::Orthogonal, stencil_dirs: vec![], layout: "tb".into(), pro: ProLicense::default(), animate: true, lang: String::new(), bookmarks: HashMap::new() }
+        Settings { guide_seen: false, mode: Mode::System, grid: true, rulers: true, snap: true, guides: true, show_left: true, show_right: true, grid_size: 20.0, recent: vec![], routing: Routing::Orthogonal, stencil_dirs: vec![], layout: "tb".into(), pro: ProLicense::default(), animate: true, lang: String::new(), bookmarks: HashMap::new() }
     }
 }
 
@@ -135,6 +137,8 @@ pub enum Modal {
     /// Export the page's story as a video.
     Video,
     Pro,
+    /// The getting-started tour (see guide.rs).
+    Guide,
     /// A dialog of the Pro module, by name.
     #[allow(dead_code)]
     Ext(&'static str),
@@ -209,6 +213,9 @@ pub struct App {
     pub ctx_menu: Option<Pos2>,
     /// Show the template gallery once the launch has settled (no file was opened).
     pub offer_gallery: bool,
+    /// The tour's current page, and whether the template gallery follows it (the first run).
+    pub guide_step: usize,
+    pub guide_then_gallery: bool,
     /// A live view: the diagram only, to look at (pan, zoom, open sub-pages), no editing.
     pub viewer: bool,
     /// Presenting the page's story full screen.
@@ -275,7 +282,7 @@ impl App {
             doc: Document::default(), pi: 0, sel: vec![], tool: Tool::Pointer, zoom: 1.0, pan: vec2(40.0, 40.0), fit_pending: true, set, path: None, dirty: false,
             undo: vec![], redo: vec![], coalesce: None, drag: Drag::None, hover: None, guides: vec![], glue: None, edit: None, painter_style: None, painter_keep: false, style_clip: None,
             tab: Tab::Home, search: String::new(), images: HashMap::new(), toast: None, modal: None, open_path_pending: None, allow_close: false, renaming: None,
-            last_title: String::new(), recovery, pal: theme::LIGHT, ctx_menu: None, offer_gallery: false, ctx_menu_page: 0, ctx_menu_t: 0.0, stencil_drag: None, canvas_rect: Rect::NOTHING, mouse_world: None, paste_count: 0.0, now: 0.0, imported_name: None, user_lib: vec![], user_lib_loaded: false, thumbs: HashMap::new(), nav: vec![], focus_shape: None, spawn: vec![], picked: vec![], asks: vec![], ask_seq: 0, want_close: false, focused: false, menu_queue: vec![], gallery: Gallery::default(), viewer: false, present: None, story_tab: false, story_step: None, story_play: None, video_opts: Default::default(), video_job: None, tab_shown: usize::MAX, live: HashMap::new(),
+            last_title: String::new(), recovery, pal: theme::LIGHT, ctx_menu: None, offer_gallery: false, guide_step: 0, guide_then_gallery: false, ctx_menu_page: 0, ctx_menu_t: 0.0, stencil_drag: None, canvas_rect: Rect::NOTHING, mouse_world: None, paste_count: 0.0, now: 0.0, imported_name: None, user_lib: vec![], user_lib_loaded: false, thumbs: HashMap::new(), nav: vec![], focus_shape: None, spawn: vec![], picked: vec![], asks: vec![], ask_seq: 0, want_close: false, focused: false, menu_queue: vec![], gallery: Gallery::default(), viewer: false, present: None, story_tab: false, story_step: None, story_play: None, video_opts: Default::default(), video_job: None, tab_shown: usize::MAX, live: HashMap::new(),
         }
     }
 
@@ -697,6 +704,28 @@ impl App {
         let p = self.page_mut();
         for s in p.shapes.iter_mut().filter(|s| sel.contains(&s.id)) { f(&mut s.style); }
         for c in p.conns.iter_mut().filter(|c| sel.contains(&c.id)) { f(&mut c.style); }
+    }
+
+    /// The selected shapes ride the selected connector from now on: they leave the page and go
+    /// along the line in turn (left to right, top to bottom), and the connector's moving-items
+    /// animation starts. Shapes it is glued to, locked shapes and containers stay where they are.
+    pub fn send_along(&mut self) {
+        let Some(c) = self.sel_conns().first().map(|c| (*c).clone()) else { return };
+        let ends: Vec<Id> = [c.from, c.to].iter().filter_map(|e| match e { End::Glued { shape, .. } => Some(*shape), _ => None }).collect();
+        let mut riders: Vec<Shape> = self.sel_shapes().into_iter().filter(|s| !ends.contains(&s.id) && !s.locked && !library::is_container(&s.kind)).cloned().collect();
+        if riders.is_empty() { return; }
+        riders.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap_or(std::cmp::Ordering::Equal));
+        let ids: Vec<Id> = riders.iter().map(|s| s.id).collect();
+        let items: Vec<Shape> = riders.into_iter().map(as_item).collect();
+        // removing them (and freeing anything glued to them) is the undo step for the whole move
+        self.sel = ids;
+        self.delete_sel();
+        if let Some(cc) = self.page_mut().conn_mut(c.id) {
+            cc.carry.extend(items);
+            cc.style.anim = Anim::Dots;
+        }
+        self.sel = vec![c.id];
+        self.dirty = true;
     }
 
     pub fn apply_diagram_theme(&mut self, i: usize) {
@@ -1355,5 +1384,57 @@ mod style_clip_tests {
         // and it undoes in one step
         a.do_undo();
         assert!(a.page().shape(2).unwrap().style.fill.is_none());
+    }
+}
+
+/// A shape as one of a connector's carried items: no place, layer or links of its own, and no
+/// bigger than a small icon, so it fits along a line.
+pub fn as_item(s: Shape) -> Shape {
+    let big = s.w.max(s.h);
+    let k = if big > 72.0 { 56.0 / big } else { 1.0 };
+    Shape { id: 0, x: 0.0, y: 0.0, w: s.w * k, h: s.h * k, rot: 0.0, layer: None, locked: false, group: None, ..s }
+}
+
+/// A new carried item of this kind, at a size that suits a line.
+pub fn carry_item(kind: &str) -> Shape {
+    let (w, h) = match kind {
+        "circle" => (16.0, 16.0),
+        "rrect" | "rect" | "ellipse" => (52.0, 24.0),
+        "diamond" | "hexagon" => (30.0, 26.0),
+        "fc_document" => (40.0, 30.0),
+        _ => (28.0, 28.0),
+    };
+    let mut style = library::default_style(kind);
+    style.font_size = Some(10.0);
+    let text = if matches!(kind, "rrect" | "rect" | "ellipse") { tr("Data").to_string() } else { String::new() };
+    Shape { kind: kind.into(), w, h, text, style, ..Default::default() }
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    #[test]
+    fn selected_shapes_ride_the_connector() {
+        let mut app = App::new(Settings::default(), None);
+        let a = app.add_shape("rect", pos2(100.0, 100.0));
+        let b = app.add_shape("rect", pos2(500.0, 100.0));
+        let mail = app.add_shape("n_email", pos2(300.0, 300.0));
+        let big = app.add_shape("rect", pos2(250.0, 300.0));
+        if let Some(s) = app.page_mut().shape_mut(big) { s.w = 200.0; s.h = 100.0; }
+        let id = app.doc.new_id();
+        app.page_mut().conns.push(Conn { id, from: End::Glued { shape: a, port: -1 }, to: End::Glued { shape: b, port: -1 }, ..Default::default() });
+        app.sel = vec![id, a, mail, big];
+        app.send_along();
+        let c = app.page().conn(id).unwrap();
+        assert_eq!(c.style.anim, Anim::Dots);
+        // left to right: the big box, then the envelope; the shape it is glued to stays
+        assert_eq!(c.carry.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["rect", "n_email"]);
+        assert!(c.carry[0].w <= 56.0 + 1e-3 && (c.carry[0].w / c.carry[0].h - 2.0).abs() < 1e-3);
+        assert!(app.page().shape(a).is_some() && app.page().shape(mail).is_none() && app.page().shape(big).is_none());
+        assert_eq!(app.sel, vec![id]);
+        // and one undo puts everything back
+        app.do_undo();
+        assert!(app.page().shape(mail).is_some() && app.page().conn(id).unwrap().carry.is_empty());
     }
 }

@@ -234,7 +234,7 @@ pub fn install_menu(recent: &[String]) -> Option<Box<dyn std::any::Any>> {
         &sep(),
         &PredefinedMenuItem::bring_all_to_front(None),
     ]).ok()?;
-    let help_menu = Submenu::with_items("Help", true, &[&item("shortcuts", "Naqsha Keyboard Shortcuts", None)]).ok()?;
+    let help_menu = Submenu::with_items("Help", true, &[&item("guide", "Getting Started", None), &item("shortcuts", "Naqsha Keyboard Shortcuts", None)]).ok()?;
 
     let menu = Menu::with_items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &insert_menu, &arrange_menu, &window_menu, &help_menu]).ok()?;
     menu.init_for_nsapp();

@@ -26,8 +26,55 @@ pub fn page_moves(p: &Page) -> bool {
 
 /// Length of one loop of everything on the page (the slowest period; the others divide it).
 pub fn loop_secs(p: &Page) -> f32 {
-    p.shapes.iter().map(|s| &s.style).chain(p.conns.iter().map(|c| &c.style))
-        .filter(|st| st.anim != Anim::None).map(period).fold(0.0, f32::max).max(0.5)
+    let shapes = p.shapes.iter().filter(|s| s.style.anim != Anim::None).map(|s| period(&s.style));
+    let conns = p.conns.iter().filter(|c| c.style.anim != Anim::None).map(conn_period);
+    shapes.chain(conns).fold(0.0, f32::max).max(0.5)
+}
+
+/// Seconds per loop of a connector's animation: its items take turns, so a loop lasts until the
+/// first comes round again.
+pub fn conn_period(c: &Conn) -> f32 { period(&c.style) * if c.style.anim == Anim::Dots { c.carry.len().max(1) as f32 } else { 1.0 } }
+
+/// Distance between the items a connector carries: the biggest one and some air between.
+pub fn carry_spacing(c: &Conn) -> f32 {
+    let big = c.carry.iter().map(|s| s.w.max(s.h)).fold(0.0, f32::max);
+    (big + 22.0).max(dot_spacing(c.style.width.unwrap_or(1.5)).0)
+}
+
+/// How far a connector's carried items have moved at time `t`: one spacing per period, and a
+/// whole round of items per loop, so each item keeps its place in the line as the loop restarts.
+pub fn carry_travel(c: &Conn, t: f64) -> f32 {
+    let n = c.carry.len().max(1) as f32;
+    carry_spacing(c) * n * ((t / conn_period(c) as f64).rem_euclid(1.0)) as f32
+}
+
+/// Where the carried items are along a polyline: (which item, centre, how far it has faded in,
+/// 0..1). Items come out of the start one after another in list order and fade near the ends.
+pub fn carried(pts: &[Pos2], spacing: f32, n: usize, offset: f32) -> Vec<(usize, Pos2, f32)> {
+    let mut out = vec![];
+    let sp = spacing as f64;
+    if n == 0 || pts.len() < 2 || !(sp > 0.0) || !sp.is_finite() { return out; }
+    let total = length(pts) as f64;
+    let base = (offset as f64 / sp).floor() as i64;
+    let mut next = (offset as f64).rem_euclid(sp);
+    let mut j = 0i64;
+    let mut s0 = 0.0f64;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-4) { continue; }
+        while next <= s0 + len {
+            let f = (next - s0) / len;
+            let fade = (next.min(total - next) / (sp * 0.5)).clamp(0.0, 1.0) as f32;
+            let k = (-(j - base)).rem_euclid(n as i64) as usize;
+            out.push((k, egui::pos2((a.x as f64 + dx * f) as f32, (a.y as f64 + dy * f) as f32), fade));
+            next += sp;
+            j += 1;
+        }
+        s0 += len;
+    }
+    out
 }
 
 /// 0..1..0 once per loop, smooth.
@@ -158,6 +205,25 @@ pub fn dots(pts: &[Pos2], spacing: f32, offset: f32) -> Vec<Pos2> {
 mod tests {
     use super::*;
     use egui::pos2;
+
+    #[test]
+    fn carried_items_keep_their_order_as_they_move() {
+        let line = [pos2(0.0, 0.0), pos2(1000.0, 0.0)];
+        let names = |off: f32| carried(&line, 100.0, 3, off);
+        let at = names(0.0);
+        assert_eq!(at.len(), 11);
+        // each item is followed by the next one in the list (it came out of the start later)
+        for w in at.windows(2) { assert_eq!(w[0].0, (w[1].0 + 1) % 3); }
+        // moving on by a bit keeps every item: the one at 300 is the same one at 340
+        let later = names(40.0);
+        let k = at.iter().find(|x| (x.1.x - 300.0).abs() < 0.1).unwrap().0;
+        assert_eq!(later.iter().find(|x| (x.1.x - 340.0).abs() < 0.1).unwrap().0, k);
+        // a whole round later they are all back in their places
+        assert_eq!(names(300.0).iter().map(|x| x.0).collect::<Vec<_>>(), at.iter().map(|x| x.0).collect::<Vec<_>>());
+        // they fade in at the start and out at the end
+        assert_eq!(at[0].2, 0.0);
+        assert_eq!(at[5].2, 1.0);
+    }
 
     #[test]
     fn dashes_cover_the_pattern_and_move() {

@@ -167,7 +167,7 @@ pub fn top(app: &mut App, ui: &mut Ui) {
         crate::i18n::text(ui.painter(), bar.center(), Align2::CENTER_CENTER, &title, FontId::proportional(13.0), pal.text);
         // theme, shortcuts and language at the far end (the left in right-to-left languages, after
         // the macOS window buttons)
-        let right = if crate::i18n::rtl() { Rect::from_min_max(pos2(bar.min.x + if cfg!(target_os = "macos") { 68.0 } else { 0.0 }, bar.min.y), pos2(bar.min.x + 210.0, bar.max.y)) } else { Rect::from_min_max(pos2(bar.max.x - 140.0, bar.min.y), bar.max) };
+        let right = if crate::i18n::rtl() { Rect::from_min_max(pos2(bar.min.x + if cfg!(target_os = "macos") { 68.0 } else { 0.0 }, bar.min.y), pos2(bar.min.x + 245.0, bar.max.y)) } else { Rect::from_min_max(pos2(bar.max.x - 175.0, bar.min.y), bar.max) };
         ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(crate::i18n::end_layout(Align::Center)), |ui| {
             // one toggle: shows what you switch to; right-click to follow the system again
             let (icon, tip) = if pal.dark { ("sun", "Switch to light mode (⇧⌘D) — right-click to follow the system") } else { ("moon", "Switch to dark mode (⇧⌘D) — right-click to follow the system") };
@@ -179,6 +179,7 @@ pub fn top(app: &mut App, ui: &mut Ui) {
                 if ui.radio(app.set.mode == Mode::Dark, t("Dark")).clicked() { app.set.mode = Mode::Dark; ui.close(); }
             });
             if tb(ui, &pal, "keyboard", "", "Keyboard shortcuts", false).clicked() { app.modal = Some(Modal::Shortcuts); }
+            if tb(ui, &pal, "help", "", "Getting started", false).clicked() { crate::guide::open(app); }
             let r = tb(ui, &pal, "globe", "", "Language", false);
             egui::Popup::menu(&r).show(|ui| language_menu(app, ui));
         });
@@ -273,6 +274,7 @@ fn ribbon_file(app: &mut App, ui: &mut Ui, pal: &Pal) {
         if big(ui, pal, "info", "About", "About Naqsha").clicked() { app.modal = Some(Modal::About); }
         if !crate::files::WEB && !cfg!(feature = "store") && big(ui, pal, "star", "Pro", "Naqsha Pro: licence, trial and plans").clicked() { app.modal = Some(Modal::Pro); }
         if big(ui, pal, "keyboard", "Shortcuts", "Keyboard shortcuts").clicked() { app.modal = Some(Modal::Shortcuts); }
+        if big(ui, pal, "help", "Guide", "Getting started: a short tour of Naqsha").clicked() { crate::guide::open(app); }
     });
 }
 
@@ -992,6 +994,7 @@ pub fn right(app: &mut App, ui: &mut Ui) {
             if ns == 0 && nc == 0 { page_pane(app, ui, &pal); }
             if ns > 0 { shape_pane(app, ui, &pal); }
             if nc > 0 { conn_pane(app, ui, &pal, ns == 0); if ns == 0 { conn_anim_pane(app, ui, &pal); } }
+            if nc == 1 && ns > 0 { send_along_pane(app, ui, &pal); }
             if ns + nc == 1 { data_pane(app, ui, &pal); }
             ui.add_space(30.0);
         });
@@ -1219,8 +1222,85 @@ fn conn_pane(app: &mut App, ui: &mut Ui, pal: &Pal, only_conns: bool) {
 }
 
 fn conn_anim_pane(app: &mut App, ui: &mut Ui, pal: &Pal) {
-    let st = app.sel_conns()[0].style.clone();
-    section(ui, pal, "Animation", |ui| anim_controls(app, ui, pal, &st, &crate::anim::FOR_CONNS, "aconn"));
+    let c = app.sel_conns()[0].clone();
+    section(ui, pal, "Animation", |ui| {
+        anim_controls(app, ui, pal, &c.style, &crate::anim::FOR_CONNS, "aconn");
+        if c.style.anim == Anim::Dots && app.sel_conns().len() == 1 { carry_controls(app, ui, pal, &c); }
+    });
+}
+
+/// Kinds offered for a connector's moving items (any shape can ride: select it with the
+/// connector and choose Send along).
+const CARRY_KINDS: [(&str, &str); 12] = [
+    ("circle", "Dot"), ("rrect", "Tag"), ("ellipse", "Bubble"), ("diamond", "Diamond"), ("hexagon", "Hexagon"), ("fc_document", "Document"),
+    ("n_email", "Email"), ("n_file", "File"), ("n_db", "Database"), ("n_user", "User"), ("n_server", "Server"), ("n_lock", "Security"),
+];
+
+/// The shapes a connector carries along its line instead of dots: their kind, label, size and
+/// colour, in the order they leave.
+fn carry_controls(app: &mut App, ui: &mut Ui, pal: &Pal, c: &Conn) {
+    ui.add_space(4.0);
+    ui.label(crate::i18n::rich(tr("Moving items"), 12.0, Some(pal.muted), true));
+    let mut items = c.carry.clone();
+    let mut remove = None;
+    let mut raise = None;
+    for (i, it) in items.iter_mut().enumerate() {
+        ui.push_id(("carry", i), |ui| {
+            egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(6).inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let name = CARRY_KINDS.iter().find(|k| k.0 == it.kind).map(|k| k.1).unwrap_or(library::def(&it.kind).name);
+                    egui::ComboBox::from_id_salt("kind").selected_text(t(name)).width(84.0).show_ui(ui, |ui| {
+                        for (k, n) in CARRY_KINDS {
+                            if ui.selectable_label(it.kind == k, t(n)).clicked() {
+                                let fresh = crate::app::carry_item(k);
+                                // a new look; its words and colour stay
+                                *it = Shape { text: it.text.clone(), style: Style { fill: it.style.fill, ..fresh.style.clone() }, ..fresh };
+                            }
+                        }
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut it.text).desired_width(66.0).hint_text(t("Label")));
+                    if i > 0 && ui.small_button("↑").on_hover_text(t("Leave earlier")).clicked() { raise = Some(i); }
+                    if ui.small_button(t("x")).on_hover_text(t("Remove")).clicked() { remove = Some(i); }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::rich(tr("Size"), 11.5, Some(pal.muted), false));
+                    let mut w = it.w;
+                    if ui.add(egui::DragValue::new(&mut w).range(8.0..=160.0).speed(0.5).suffix(" px")).changed() && it.w > 0.0 {
+                        let k = w / it.w;
+                        it.w = w;
+                        it.h *= k;
+                    }
+                });
+                if let Some(v) = color_row(ui, pal, it.style.fill, render::fill_of(it, pal), false) { it.style.fill = v; }
+            });
+        });
+    }
+    if let Some(i) = remove { items.remove(i); }
+    if let Some(i) = raise { items.swap(i - 1, i); }
+    ui.horizontal(|ui| {
+        if ui.button(t("+  Add item")).clicked() {
+            // the next kind along, so a few clicks give a varied line
+            let next = items.last().and_then(|l| CARRY_KINDS.iter().position(|k| k.0 == l.kind)).map_or(1, |p| (p + 1) % CARRY_KINDS.len());
+            items.push(crate::app::carry_item(CARRY_KINDS[if items.is_empty() { 6 } else { next }].0));
+        }
+    });
+    ui.label(crate::i18n::rich(tr(if items.is_empty() {
+        "Send shapes along the line instead of dots — a message, a parcel, a JSON tag. Or select any shapes together with the connector and choose Send along."
+    } else {
+        "They leave in this order and keep coming round. Story steps that send something along this connector send the first one."
+    }), 11.0, Some(pal.faint), false));
+    if items != c.carry {
+        app.checkpoint_key("carry");
+        if let Some(cc) = app.page_mut().conn_mut(c.id) { cc.carry = items; }
+    }
+}
+
+/// Shapes selected together with one connector can ride it.
+fn send_along_pane(app: &mut App, ui: &mut Ui, pal: &Pal) {
+    section(ui, pal, "Moving items", |ui| {
+        if ui.button(t("Send along the connector")).on_hover_text(t("The selected shapes leave the page and travel along the connector, one after another")).clicked() { app.send_along(); }
+        ui.label(crate::i18n::rich(tr("The shapes travel along the line in turn. Change them later under the connector's Animation."), 11.0, Some(pal.faint), false));
+    });
 }
 
 fn data_pane(app: &mut App, ui: &mut Ui, pal: &Pal) {
@@ -1400,16 +1480,19 @@ pub fn context_menu(app: &mut App, ctx: &egui::Context) {
 // ------------------------------------------------------------------ new diagram / templates
 
 /// Draw a page scaled into `rect` (template thumbnails).
-fn page_thumb(painter: &egui::Painter, doc: &Document, page: &Page, rect: Rect, pal: &Pal) {
+fn page_thumb(painter: &egui::Painter, doc: &Document, page: &Page, rect: Rect, pal: &Pal) { page_picture(painter, doc, page, rect, pal, 0.0, 0.9) }
+
+/// A page drawn to fit `rect` (no bigger than `max` times its size), as it is at time `t`.
+pub fn page_picture(painter: &egui::Painter, doc: &Document, page: &Page, rect: Rect, pal: &Pal, t: f64, max: f32) {
     let Some(b) = geom::content_bounds(page) else { return };
     let b = if page.iso { crate::iso::bounds(page, 10.0) } else { b.expand(10.0) };
-    let k = (rect.width() / b.width()).min(rect.height() / b.height()).min(0.9);
+    let k = (rect.width() / b.width()).min(rect.height() / b.height()).min(max);
     let size = b.size() * k;
     let at = rect.center() - size / 2.0;
     let v = View { origin: at - b.min.to_vec2() * k, pan: egui::Vec2::ZERO, zoom: k };
     let empty = HashMap::new();
     let page_pal = Pal { page: page.bg.map(crate::theme::to_c32).unwrap_or(pal.page), ..*pal };
-    let cx = Ctx { painter, view: v, pal: &page_pal, images: &empty, doc: Some(doc), depth: 1, time: Some(0.0) };
+    let cx = Ctx { painter, view: v, pal: &page_pal, images: &empty, doc: Some(doc), depth: 1, time: Some(t) };
     if page.iso {
         // the picture on its paper
         let bg = page.bg.map(theme::to_c32).unwrap_or(pal.page);
@@ -1613,6 +1696,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
         Modal::NewDiagram => { if !gallery(app, ctx, false) { keep = false; } }
         Modal::InsertTemplate => { if !gallery(app, ctx, true) { keep = false; } }
         Modal::Video => { if !video_dialog(app, ctx) { keep = false; } }
+        Modal::Guide => { if !crate::guide::dialog(app, ctx) { keep = false; } }
         Modal::Unsaved(p) => {
             let p = *p;
             egui::Modal::new(EId::new("unsaved")).show(ctx, |ui| {
@@ -1882,6 +1966,7 @@ pub fn menu_command(app: &mut App, ui: &mut Ui, id: &str) {
         "save_as" => { app.save(true); }
         "quit" => app.guard(Pending::Close),
         "shortcuts" => app.modal = Some(Modal::Shortcuts),
+        "guide" => crate::guide::open(app),
         // clipboard goes through egui so text fields keep working
         "cut" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
         "copy" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),

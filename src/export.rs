@@ -163,6 +163,34 @@ fn shape_css(s: &Shape, i: usize, pal: &crate::theme::Pal) -> (String, String) {
 /// Shapes and connectors of a page as SVG elements (world coordinates). With `css`, animated
 /// items get CSS animations (their keyframes are added to `css`); otherwise each is drawn at
 /// `cx.time`.
+/// A connector's carried items for the animated SVG: each copy of each item rides the line with
+/// SMIL `animateMotion`, staggered so they follow one another as in the editor, and hides once it
+/// reaches the end until its next trip.
+fn carried_svg(o: &mut String, cx: &Ctx, c: &Conn, route: &[Pos2]) {
+    let total: f32 = route.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let n = c.carry.len();
+    if total < 1.0 || n == 0 { return; }
+    let sp = anim::carry_spacing(c);
+    let per = anim::conn_period(c);
+    let speed = sp * n as f32 / per;
+    // copies of each item on the line at once, and how long one copy's round takes
+    let m = (total / (sp * n as f32)).ceil().max(1.0) as usize;
+    let round = per * m as f32;
+    let ride = total / speed;
+    let f = (ride / round).min(1.0);
+    let d = path_d(&route.iter().map(|p| cx.view.s(*p)).collect::<Vec<_>>(), false);
+    for (k, item) in c.carry.iter().enumerate() {
+        let mut shapes = vec![];
+        render::carried_item(cx, &mut shapes, item, cx.view.w(Pos2::ZERO), 1.0);
+        let mut body = String::new();
+        for sh in &shapes { eshape_svg(&mut body, sh); }
+        for copy in 0..m {
+            let begin = k as f32 * sp / speed + copy as f32 * per - round;
+            let _ = write!(o, "<g opacity=\"0\"><animateMotion path=\"{d}\" dur=\"{round:.3}s\" begin=\"{begin:.3}s\" repeatCount=\"indefinite\" calcMode=\"linear\" keyPoints=\"0;1;1\" keyTimes=\"0;{f:.4};1\"/><animate attributeName=\"opacity\" values=\"1;0\" keyTimes=\"0;{f:.4}\" calcMode=\"discrete\" dur=\"{round:.3}s\" begin=\"{begin:.3}s\" repeatCount=\"indefinite\"/>{body}</g>");
+        }
+    }
+}
+
 pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut css: Option<&mut String>, fx: Option<&crate::story::Fx>) {
     if page.iso && cx.depth == 0 {
         for sh in crate::iso::draw(cx, page, page_bg, fx, true) { eshape_svg(o, &sh); }
@@ -241,7 +269,14 @@ pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut 
     for (ci, route) in render::page_routes(page) {
         let c = &page.conns[ci];
         // a story video: a dot sent along it, or it is still drawing itself (label after)
-        if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == c.id)) {
+        if let (Some((_, f)), Some(item)) = (fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == c.id)), c.carry.first()) {
+            // what the connector carries goes, rather than a dot
+            let mut v = vec![];
+            render::carried_item(cx, &mut v, item, anim::point_at(&route, *f), 1.0);
+            let mut s = String::new();
+            for sh in &v { eshape_svg(&mut s, sh); }
+            dots.push_str(&s);
+        } else if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == c.id)) {
             let p = anim::point_at(&route, *f);
             let dc = c.style.anim_color.map(crate::theme::to_c32).unwrap_or(pal.accent);
             let r = c.style.width.unwrap_or(1.5) * 1.6 + 4.0;
@@ -281,7 +316,9 @@ pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut 
             if c.style.dash != Dash::Solid && a != Anim::Flow { if let EShape::LineSegment { .. } = sh { continue; } }
             eshape_svg(o, sh);
         }
-        if let (Some(rules), Anim::Flow | Anim::Dots) = (css.as_deref_mut(), a) {
+        if css.is_some() && a == Anim::Dots && !c.carry.is_empty() {
+            carried_svg(o, cx, c, &route);
+        } else if let (Some(rules), Anim::Flow | Anim::Dots) = (css.as_deref_mut(), a) {
             // dashes (or round dots: zero-length dashes with round ends) whose offset runs down
             let name = format!("nqc{ci}");
             let shift = anim::travel(a, sw, 1.0);

@@ -11,6 +11,7 @@ mod export;
 mod files;
 mod formats;
 mod geom;
+mod guide;
 mod i18n;
 mod icons;
 mod layout;
@@ -171,6 +172,11 @@ impl App {
         if self.offer_gallery && self.now < 0.6 {
             // idle frames don't come by themselves: wake up once the launch has settled
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        // the first run: the tour, then (from it) the gallery
+        if !self.set.guide_seen && self.now >= 0.6 && self.modal.is_none() && !crate::embed::active() {
+            self.guide_then_gallery = std::mem::take(&mut self.offer_gallery) && self.recovery.is_none();
+            guide::open(self);
         }
         if self.offer_gallery && self.now >= 0.6 {
             self.offer_gallery = false;

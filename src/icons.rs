@@ -90,6 +90,7 @@ const ICONS: &[(&str, &str)] = &[
     ("routeStraight", r##"<path d="M2.5 15.5 15.5 2.5"/><path d="M11.2 2.5h4.3v4.3"/>"##),
     ("routeCurve", r##"<path d="M2.5 15.5C2.5 7 15.5 11 15.5 2.5"/><path d="m13.5 4.5 2-2 2 2"/>"##),
     ("sizeFit", r##"<rect x="2" y="2" width="14" height="14" rx="1.2" stroke-dasharray="2 1.6"/><rect x="5.5" y="5.5" width="7" height="7" rx="1"/><path d="M2 2l3.5 3.5M16 16l-3.5-3.5"/>"##),
+    ("help", r##"<circle cx="9" cy="9" r="7"/><path d="M6.9 7a2.2 2.2 0 1 1 3 2c-.6.3-.9.8-.9 1.4v.5M9 13.2v.1"/>"##),
     ("info", r##"<circle cx="9" cy="9" r="7"/><path d="M9 8v4.5M9 5.5v.1"/>"##),
     ("keyboard", r##"<rect x="1.8" y="4" width="14.4" height="10" rx="1.5"/><path d="M4.5 7h.1M7 7h.1M9.5 7h.1M12 7h.1M4.5 9.5h.1M13.5 9.5h.1M6.5 11.5h5"/>"##),
     ("bigger", r##"<path d="M2 15 6.5 3 11 15M3.7 10.5h5.6M14 4v5M11.5 6.5h5"/>"##),

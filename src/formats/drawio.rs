@@ -496,6 +496,7 @@ pub fn import(text: &str) -> Result<Imported, String> {
                 layer,
                 data: c.data.clone(),
                 bends: if c.way.is_empty() { None } else { Some(c.way.iter().map(|(x, y)| [ox + x, oy + y]).collect()) },
+                carry: vec![],
             });
         }
         // fit page to content when the model had no page size

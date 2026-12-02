@@ -163,6 +163,10 @@ pub struct Conn {
     pub layer: Option<Id>,
     /// Manual route: interior points set by dragging segments (None = automatic routing).
     pub bends: Option<Vec<[f32; 2]>>,
+    /// What its moving-items animation carries along the line, in turn: real shapes (an envelope,
+    /// a "JSON" tag, a parcel) instead of plain dots. Empty: dots.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub carry: Vec<Shape>,
 }
 
 impl Conn {
@@ -174,7 +178,7 @@ impl Conn {
 
 impl Default for Conn {
     fn default() -> Self {
-        Conn { id: 0, from: End::Free { x: 0.0, y: 0.0 }, to: End::Free { x: 0.0, y: 0.0 }, routing: Routing::Orthogonal, style: Style::default(), arrow_start: Arrow::None, arrow_end: Arrow::Filled, text: String::new(), data: vec![], layer: None, bends: None }
+        Conn { id: 0, from: End::Free { x: 0.0, y: 0.0 }, to: End::Free { x: 0.0, y: 0.0 }, routing: Routing::Orthogonal, style: Style::default(), arrow_start: Arrow::None, arrow_end: Arrow::Filled, text: String::new(), data: vec![], layer: None, bends: None, carry: vec![] }
     }
 }
 

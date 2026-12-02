@@ -350,6 +350,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         }
     }
     let mut dots = vec![];
+    let mut sent: Vec<(Shape, Pos2)> = vec![];
     let mut ends: Vec<(Conn, Vec<Pos2>, bool, [f32; 2])> = vec![];
     let mut lines: Vec<Vec<Pos2>> = vec![];
     for (ci, route) in render::page_routes(page) {
@@ -367,7 +368,9 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
             }
         }
         let flat: Vec<Pos2> = route.iter().map(|q| proj(c, *q, 0.0)).collect();
-        if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == cn.id)) {
+        if let (Some((_, f)), Some(item)) = (fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == cn.id)), cn.carry.first()) {
+            sent.push((item.clone(), crate::anim::point_at(&flat, *f)));
+        } else if let Some((_, f)) = fx.and_then(|fx| fx.dots.iter().find(|d| d.0 == cn.id)) {
             let col = cn.style.anim_color.map(crate::theme::to_c32).unwrap_or(cx.pal.accent);
             dots.push((v.s(crate::anim::point_at(&flat, *f)), col, cn.style.width.unwrap_or(1.5)));
         }
@@ -509,6 +512,7 @@ pub fn draw(cx: &Ctx, page: &Page, page_bg: Color32, fx: Option<&crate::story::F
         if labelled { out.extend(render::conn_label(&cx, &cn, &clear_run(&flat, &boxes), page_bg)); }
     }
 
+    for (item, q) in &sent { render::carried_item(&cx, &mut out, item, *q, 1.0); }
     for (q, col, w) in dots {
         let r = (w * 1.6 + 4.0) * z;
         out.push(EShape::circle_filled(q, r * 2.2, col.gamma_multiply(0.18)));
