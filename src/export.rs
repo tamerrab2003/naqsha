@@ -170,7 +170,7 @@ fn carried_svg(o: &mut String, cx: &Ctx, c: &Conn, route: &[Pos2]) {
     let total: f32 = route.windows(2).map(|w| (w[1] - w[0]).length()).sum();
     let n = c.carry.len();
     if total < 1.0 || n == 0 { return; }
-    let sp = anim::carry_spacing(c);
+    let sp = anim::conn_spacing(c, total);
     let per = anim::conn_period(c);
     let speed = sp * n as f32 / per;
     // copies of each item on the line at once, and how long one copy's round takes
@@ -321,9 +321,10 @@ pub fn write_items(o: &mut String, cx: &Ctx, page: &Page, page_bg: Color32, mut 
         } else if let (Some(rules), Anim::Flow | Anim::Dots) = (css.as_deref_mut(), a) {
             // dashes (or round dots: zero-length dashes with round ends) whose offset runs down
             let name = format!("nqc{ci}");
-            let shift = anim::travel(a, sw, 1.0);
+            let total = anim::length(&route);
+            let shift = if a == Anim::Dots { 2.0 * anim::conn_spacing(c, total) } else { anim::travel(a, sw, 1.0) };
             let _ = write!(rules, "@keyframes {name}{{from{{stroke-dashoffset:{shift:.2}}}to{{stroke-dashoffset:0}}}}");
-            let (pattern, width, cap) = if a == Anim::Flow { let (d, g) = anim::flow_dash(sw); (format!("{d:.2} {g:.2}"), sw, "butt") } else { let (gap, r) = anim::dot_spacing(sw); (format!("0 {gap:.2}"), r * 2.0, "round") };
+            let (pattern, width, cap) = if a == Anim::Flow { let (d, g) = anim::flow_dash(sw); (format!("{d:.2} {g:.2}"), sw, "butt") } else { let (gap, r) = (anim::conn_spacing(c, total), anim::dot_spacing(sw).1); (format!("0 {gap:.2}"), r * 2.0, "round") };
             let _ = write!(o, "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{width:.2}\" stroke-linecap=\"{cap}\" stroke-linejoin=\"round\" stroke-dasharray=\"{pattern}\" style=\"animation:{name} {:.2}s linear infinite\"/>", path_d(&route, false), col(moving), anim::period(&c.style));
         }
         if drawing.is_none() { for sh in render::conn_label(cx, c, &route, page_bg) { eshape_svg(o, &sh); } }

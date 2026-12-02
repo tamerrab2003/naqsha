@@ -501,14 +501,16 @@ pub fn draw_conn(cx: &Ctx, out: &mut Vec<EShape>, c: &Conn, pts_w: Vec<Pos2>, pa
                 }
             }
             Anim::Dots if !c.carry.is_empty() => {
-                let sp = anim::carry_spacing(c);
-                for (k, p, fade) in anim::carried(&pts, sp * z, c.carry.len(), anim::carry_travel(c, t) * z) {
+                let total = anim::length(&pts) / z;
+                let sp = anim::conn_spacing(c, total);
+                for (k, p, fade) in anim::carried(&pts, sp * z, c.carry.len(), anim::carry_travel(c, total, t) * z) {
                     carried_item(cx, out, &c.carry[k], v.w(p), fade);
                 }
             }
             Anim::Dots => {
-                let (gap, r) = anim::dot_spacing(width);
-                for p in anim::dots(&pts, gap * z, anim::travel(a, width, ph) * z) { out.push(EShape::circle_filled(p, r * z, moving)); }
+                let total = anim::length(&pts) / z;
+                let r = anim::dot_spacing(width).1;
+                for p in anim::dots(&pts, anim::conn_spacing(c, total) * z, anim::carry_travel(c, total, t) * z) { out.push(EShape::circle_filled(p, r * z, moving)); }
             }
             _ => {}
         }

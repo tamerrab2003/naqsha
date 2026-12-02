@@ -35,17 +35,34 @@ pub fn loop_secs(p: &Page) -> f32 {
 /// first comes round again.
 pub fn conn_period(c: &Conn) -> f32 { period(&c.style) * if c.style.anim == Anim::Dots { c.carry.len().max(1) as f32 } else { 1.0 } }
 
-/// Distance between the items a connector carries: the biggest one and some air between.
-pub fn carry_spacing(c: &Conn) -> f32 {
-    let big = c.carry.iter().map(|s| s.w.max(s.h)).fold(0.0, f32::max);
-    (big + 22.0).max(dot_spacing(c.style.width.unwrap_or(1.5)).0)
+/// How big a connector's moving things are along the line: its biggest item, or a dot.
+fn item_size(c: &Conn) -> f32 {
+    if c.carry.is_empty() { 2.0 * dot_spacing(c.style.width.unwrap_or(1.5)).1 } else { c.carry.iter().map(|s| s.w.max(s.h)).fold(0.0, f32::max) }
 }
 
-/// How far a connector's carried items have moved at time `t`: one spacing per period, and a
-/// whole round of items per loop, so each item keeps its place in the line as the loop restarts.
-pub fn carry_travel(c: &Conn, t: f64) -> f32 {
-    let n = c.carry.len().max(1) as f32;
-    carry_spacing(c) * n * ((t / conn_period(c) as f64).rem_euclid(1.0)) as f32
+/// The empty space between two moving dots or items when it isn't set.
+pub fn default_gap(c: &Conn) -> f32 {
+    if c.carry.is_empty() { dot_spacing(c.style.width.unwrap_or(1.5)).0 - item_size(c) } else { 22.0 }
+}
+
+/// Distance from one moving dot or item to the next along a line `total` long: a set number on
+/// the line, or a set gap, or the usual gap.
+pub fn conn_spacing(c: &Conn, total: f32) -> f32 {
+    let size = item_size(c);
+    let sp = match (c.carry_count, c.carry_gap) {
+        (Some(n), _) if n > 0 => total / n as f32,
+        (_, Some(g)) => size + g.max(0.0),
+        _ => (size + default_gap(c)).max(dot_spacing(c.style.width.unwrap_or(1.5)).0),
+    };
+    sp.max(4.0)
+}
+
+/// How far a connector's moving dots or items have moved at time `t`. Items: one spacing per
+/// period and a whole round of items per loop, so each keeps its place as the loop restarts.
+/// Dots: two spacings per loop, as they always have.
+pub fn carry_travel(c: &Conn, total: f32, t: f64) -> f32 {
+    let n = if c.carry.is_empty() { 2.0 } else { c.carry.len() as f32 };
+    conn_spacing(c, total) * n * ((t / conn_period(c) as f64).rem_euclid(1.0)) as f32
 }
 
 /// Where the carried items are along a polyline: (which item, centre, how far it has faded in,
@@ -159,7 +176,7 @@ pub fn dashes(pts: &[Pos2], on: f32, off: f32, offset: f32) -> Vec<Vec<Pos2>> {
     out
 }
 
-fn length(pts: &[Pos2]) -> f32 { pts.windows(2).map(|w| (w[1] - w[0]).length()).sum() }
+pub fn length(pts: &[Pos2]) -> f32 { pts.windows(2).map(|w| (w[1] - w[0]).length()).sum() }
 
 /// The first `f` (0..1) of a polyline, by length.
 pub fn cut(pts: &[Pos2], f: f32) -> Vec<Pos2> {
@@ -205,6 +222,23 @@ pub fn dots(pts: &[Pos2], spacing: f32, offset: f32) -> Vec<Pos2> {
 mod tests {
     use super::*;
     use egui::pos2;
+
+    #[test]
+    fn spacing_by_gap_or_by_number() {
+        let mut c = Conn { style: Style { anim: Anim::Dots, ..Default::default() }, ..Default::default() };
+        // plain dots: as they always were
+        assert_eq!(conn_spacing(&c, 500.0), dot_spacing(1.5).0);
+        c.carry_gap = Some(40.0);
+        assert!((conn_spacing(&c, 500.0) - (40.0 + 2.0 * dot_spacing(1.5).1)).abs() < 1e-3);
+        c.carry_count = Some(10);
+        assert_eq!(conn_spacing(&c, 500.0), 50.0);
+        // items: their size plus the gap
+        c.carry_count = None;
+        c.carry = vec![Shape { w: 30.0, h: 20.0, ..Default::default() }];
+        assert_eq!(conn_spacing(&c, 500.0), 70.0);
+        // a loop moves the items on by a whole round, so they come back to the same places
+        assert!((carry_travel(&c, 500.0, conn_period(&c) as f64 * 0.999) - 70.0).abs() < 0.2);
+    }
 
     #[test]
     fn carried_items_keep_their_order_as_they_move() {

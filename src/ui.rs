@@ -1240,21 +1240,74 @@ const CARRY_KINDS: [(&str, &str); 12] = [
 ];
 
 /// The shapes a connector carries along its line instead of dots: their kind, label, size and
-/// colour, in the order they leave.
+/// colours, in the order they leave, and how far apart they go. Plain dots show as one "Dot" item:
+/// change it and the line carries that instead.
 fn carry_controls(app: &mut App, ui: &mut Ui, pal: &Pal, c: &Conn) {
     ui.add_space(4.0);
+    // spacing: the gap between them, or how many are on the line at once
+    let (mut gap, mut count) = (c.carry_gap, c.carry_count);
+    row(ui, "Spacing", |ui| {
+        let by_count = count.is_some();
+        if ui.selectable_label(!by_count, t("Gap")).on_hover_text(t("The empty space between two")).clicked() && by_count { count = None; }
+        if ui.selectable_label(by_count, t("Number")).on_hover_text(t("How many are on the line at once, spread evenly")).clicked() && !by_count {
+            let total = crate::anim::length(&geom::route(app.page(), c));
+            count = Some((total / crate::anim::conn_spacing(c, total)).round().max(1.0) as u32);
+        }
+    });
+    row(ui, "", |ui| {
+        if let Some(n) = count.as_mut() {
+            ui.add(egui::DragValue::new(n).range(1..=80).speed(0.1).suffix(tr(" on the line")));
+        } else {
+            let mut g = gap.unwrap_or_else(|| crate::anim::default_gap(c)).round();
+            if ui.add(egui::DragValue::new(&mut g).range(0.0..=600.0).speed(0.5).suffix(" px")).changed() { gap = Some(g); }
+            if gap.is_some() && ui.small_button(t("Reset")).clicked() { gap = None; }
+        }
+    });
+    if (gap, count) != (c.carry_gap, c.carry_count) {
+        app.checkpoint_key("cspace");
+        if let Some(cc) = app.page_mut().conn_mut(c.id) { cc.carry_gap = gap; cc.carry_count = count; }
+    }
+
+    ui.add_space(4.0);
     ui.label(crate::i18n::rich(tr("Moving items"), 12.0, Some(pal.muted), true));
-    let mut items = c.carry.clone();
+    // plain dots: one Dot item that looks like them, until it is changed
+    let line = render::stroke_of(&c.style, pal.conn);
+    let dots_item = || {
+        let mut d = crate::app::carry_item("circle");
+        let r = crate::anim::dot_spacing(c.style.width.unwrap_or(1.5)).1;
+        d.w = (2.0 * r).round().max(4.0);
+        d.h = d.w;
+        let col = theme::from_c32(render::glow_color(&c.style, line));
+        d.style.fill = Some(col);
+        d.style.stroke = Some(col);
+        d
+    };
+    let shown = if c.carry.is_empty() { vec![dots_item()] } else { c.carry.clone() };
+    let mut items = shown.clone();
     let mut remove = None;
     let mut raise = None;
+    let mut find = std::mem::take(&mut app.carry_find);
     for (i, it) in items.iter_mut().enumerate() {
         ui.push_id(("carry", i), |ui| {
             egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(6).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let name = CARRY_KINDS.iter().find(|k| k.0 == it.kind).map(|k| k.1).unwrap_or(library::def(&it.kind).name);
-                    egui::ComboBox::from_id_salt("kind").selected_text(t(name)).width(84.0).show_ui(ui, |ui| {
-                        for (k, n) in CARRY_KINDS {
-                            if ui.selectable_label(it.kind == k, t(n)).clicked() {
+                    egui::ComboBox::from_id_salt("kind").selected_text(t(name)).width(84.0).height(320.0).show_ui(ui, |ui| {
+                        // the usual ones, or any shape in the library by name
+                        ui.set_min_width(180.0);
+                        let r = ui.add(egui::TextEdit::singleline(&mut find).hint_text(t("Search shapes")).desired_width(170.0));
+                        // type straight away to search
+                        if !r.has_focus() && !ui.ctx().memory(|m| m.focused().is_some()) { r.request_focus(); }
+                        let q = find.trim().to_lowercase();
+                        let picks: Vec<(&str, String)> = if q.is_empty() {
+                            CARRY_KINDS.iter().map(|(k, n)| (*k, tr(n).to_string())).collect()
+                        } else {
+                            // with its group, as two shapes can share a name (a cloud, a cloud icon)
+                            library::DEFS.iter().filter(|d| !library::is_container(d.id) && !library::is_textlike(d.id) && (d.name.to_lowercase().contains(&q) || tr(d.name).to_lowercase().contains(&q)))
+                                .take(40).map(|d| (d.id, format!("{} · {}", tr(d.name), tr(library::CATEGORIES.get(d.cat).copied().unwrap_or(""))))).collect()
+                        };
+                        for (k, n) in picks {
+                            if ui.selectable_label(it.kind == k, crate::i18n::w(n)).clicked() {
                                 let fresh = crate::app::carry_item(k);
                                 // a new look; its words and colour stay
                                 *it = Shape { text: it.text.clone(), style: Style { fill: it.style.fill, ..fresh.style.clone() }, ..fresh };
@@ -1263,38 +1316,57 @@ fn carry_controls(app: &mut App, ui: &mut Ui, pal: &Pal, c: &Conn) {
                     });
                     ui.add(egui::TextEdit::singleline(&mut it.text).desired_width(66.0).hint_text(t("Label")));
                     if i > 0 && ui.small_button("↑").on_hover_text(t("Leave earlier")).clicked() { raise = Some(i); }
-                    if ui.small_button(t("x")).on_hover_text(t("Remove")).clicked() { remove = Some(i); }
+                    if !c.carry.is_empty() && ui.small_button(t("x")).on_hover_text(t("Remove")).clicked() { remove = Some(i); }
                 });
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::rich(tr("Size"), 11.5, Some(pal.muted), false));
                     let mut w = it.w;
-                    if ui.add(egui::DragValue::new(&mut w).range(8.0..=160.0).speed(0.5).suffix(" px")).changed() && it.w > 0.0 {
+                    if ui.add(egui::DragValue::new(&mut w).range(4.0..=200.0).speed(0.5).suffix(" px")).changed() && it.w > 0.0 {
                         let k = w / it.w;
                         it.w = w;
                         it.h *= k;
                     }
+                    if ui.small_button(t("Copy")).on_hover_text(t("Add a copy of this one after it")).clicked() { raise = Some(usize::MAX - i); }
                 });
+                ui.label(crate::i18n::rich(tr("Fill"), 11.0, Some(pal.muted), false));
                 if let Some(v) = color_row(ui, pal, it.style.fill, render::fill_of(it, pal), false) { it.style.fill = v; }
+                egui::CollapsingHeader::new(crate::i18n::rich(tr("Outline and text"), 11.0, Some(pal.muted), false)).id_salt("more").show(ui, |ui| {
+                    if let Some(v) = color_row(ui, pal, it.style.stroke, render::stroke_of(&it.style, pal.shape_stroke), true) { it.style.stroke = v; }
+                    ui.horizontal(|ui| {
+                        let mut fs = it.style.font_size.unwrap_or(10.0);
+                        ui.label(crate::i18n::rich(tr("Font size"), 11.5, Some(pal.muted), false));
+                        if ui.add(egui::DragValue::new(&mut fs).range(6.0..=36.0).speed(0.2)).changed() { it.style.font_size = Some(fs); }
+                        if ui.selectable_label(it.style.bold, t("Bold")).clicked() { it.style.bold = !it.style.bold; }
+                    });
+                    if let Some(v) = color_row(ui, pal, it.style.text, render::shape_text_color(it, pal), false) { it.style.text = v; }
+                });
             });
         });
     }
+    app.carry_find = find;
     if let Some(i) = remove { items.remove(i); }
-    if let Some(i) = raise { items.swap(i - 1, i); }
-    ui.horizontal(|ui| {
-        if ui.button(t("+  Add item")).clicked() {
-            // the next kind along, so a few clicks give a varied line
-            let next = items.last().and_then(|l| CARRY_KINDS.iter().position(|k| k.0 == l.kind)).map_or(1, |p| (p + 1) % CARRY_KINDS.len());
-            items.push(crate::app::carry_item(CARRY_KINDS[if items.is_empty() { 6 } else { next }].0));
-        }
-    });
-    ui.label(crate::i18n::rich(tr(if items.is_empty() {
-        "Send shapes along the line instead of dots — a message, a parcel, a JSON tag. Or select any shapes together with the connector and choose Send along."
+    if let Some(r) = raise {
+        if r > items.len() { let i = usize::MAX - r; let copy = items[i].clone(); items.insert(i + 1, copy); } else { items.swap(r - 1, r); }
+    }
+    if ui.button(t("+  Add item")).clicked() {
+        // the next kind along, so a few clicks give a varied line
+        let next = items.last().and_then(|l| CARRY_KINDS.iter().position(|k| k.0 == l.kind)).map_or(6, |p| (p + 1) % CARRY_KINDS.len());
+        items.push(crate::app::carry_item(CARRY_KINDS[next].0));
+    }
+    ui.label(crate::i18n::rich(tr(if c.carry.is_empty() {
+        "These are plain dots. Change the Dot — its shape, size or colour — or add items, and the line carries those instead: a message, a parcel, a JSON tag. Or select any shapes together with the connector and choose Send along."
     } else {
         "They leave in this order and keep coming round. Story steps that send something along this connector send the first one."
     }), 11.0, Some(pal.faint), false));
-    if items != c.carry {
+    if items != shown {
         app.checkpoint_key("carry");
-        if let Some(cc) = app.page_mut().conn_mut(c.id) { cc.carry = items; }
+        // back to a single untouched Dot: plain dots again
+        let plain = items.len() == 1 && items[0] == dots_item();
+        if let Some(cc) = app.page_mut().conn_mut(c.id) { cc.carry = if plain { vec![] } else { items }; }
+    }
+    if !c.carry.is_empty() && ui.small_button(t("Back to plain dots")).clicked() {
+        app.checkpoint();
+        if let Some(cc) = app.page_mut().conn_mut(c.id) { cc.carry.clear(); }
     }
 }
 

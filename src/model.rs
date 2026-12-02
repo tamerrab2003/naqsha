@@ -167,6 +167,12 @@ pub struct Conn {
     /// a "JSON" tag, a parcel) instead of plain dots. Empty: dots.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub carry: Vec<Shape>,
+    /// How its moving dots or items are spaced: the empty space between two (px), or how many
+    /// are on the line at once (the gap then follows the line's length). None: the usual gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carry_gap: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carry_count: Option<u32>,
 }
 
 impl Conn {
@@ -178,7 +184,7 @@ impl Conn {
 
 impl Default for Conn {
     fn default() -> Self {
-        Conn { id: 0, from: End::Free { x: 0.0, y: 0.0 }, to: End::Free { x: 0.0, y: 0.0 }, routing: Routing::Orthogonal, style: Style::default(), arrow_start: Arrow::None, arrow_end: Arrow::Filled, text: String::new(), data: vec![], layer: None, bends: None, carry: vec![] }
+        Conn { id: 0, from: End::Free { x: 0.0, y: 0.0 }, to: End::Free { x: 0.0, y: 0.0 }, routing: Routing::Orthogonal, style: Style::default(), arrow_start: Arrow::None, arrow_end: Arrow::Filled, text: String::new(), data: vec![], layer: None, bends: None, carry: vec![], carry_gap: None, carry_count: None }
     }
 }
 
