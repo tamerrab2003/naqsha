@@ -14,6 +14,16 @@ use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Id as EId, 
 use std::collections::HashMap;
 
 // ------------------------------------------------------------------ widgets
+/// A menu item with an icon before its label (after it in right-to-left languages).
+fn icon_item(ui: &mut Ui, pal: &Pal, icon: &str, label: &str, key: &str, enabled: bool, tip: &str) -> bool {
+    let b = egui::Button::new(crate::i18n::w(format!("       {}", tr(label)))).shortcut_text(platform::keys(key)).frame(false).min_size(vec2(190.0, 22.0));
+    let mut r = ui.add_enabled(enabled, b);
+    let x = if crate::i18n::rtl() { r.rect.right() - 14.0 } else { r.rect.left() + 14.0 };
+    paint_icon(ui, icon, Rect::from_center_size(pos2(x, r.rect.center().y), vec2(15.0, 15.0)), if enabled { pal.accent } else { pal.faint });
+    if !tip.is_empty() { r = r.on_hover_text(platform::keys(tr(tip))); }
+    r.clicked()
+}
+
 pub fn paint_icon(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
     let ic = crate::icons::get();
     if ic.has(name) { ic.paint(ui.painter(), name, rect, tint); } else { ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, FontId::proportional(rect.height() * 0.8), tint); }
@@ -297,8 +307,8 @@ fn ribbon_home(app: &mut App, ui: &mut Ui, pal: &Pal) {
                 egui::Popup::menu(&r).show(|ui| {
                     if ui.button(t("Copy")).clicked() { if let Some(j) = app.clip_json() { ui.ctx().copy_text(j); } }
                     if ui.button(t("Copy as Image")).on_hover_text(t("Copy the selection, or the whole page, as an image")).clicked() { let ctx = ui.ctx().clone(); copy_image(app, &ctx); }
-                    if ui.button(t("Copy Style")).on_hover_text(crate::platform::keys(tr("Copy the selection's colours, lines and text style (⌥⌘C)"))).clicked() { app.copy_style(); ui.close(); }
-                    if ui.add_enabled(app.style_clip.is_some(), egui::Button::new(t("Paste Style"))).on_hover_text(crate::platform::keys(tr("Put the copied style on the selected shapes and connectors (⌥⌘V)"))).clicked() { app.paste_style(); ui.close(); }
+                    if icon_item(ui, pal, "painter", "Copy Style", "⌥⌘C", true, "Copy the selection's colours, lines and text style (⌥⌘C)") { app.copy_style(); ui.close(); }
+                    if icon_item(ui, pal, "brush", "Paste Style", "⌥⌘V", app.style_clip.is_some(), "Put the copied style on the selected shapes and connectors (⌥⌘V)") { app.paste_style(); ui.close(); }
                 });
             });
             let on = app.painter_style.is_some();
@@ -1513,8 +1523,10 @@ pub fn context_menu(app: &mut App, ctx: &egui::Context) {
             if item(ui, "Lock / Unlock", "⌘L", has) { app.toggle_lock(); close = true; }
             if item(ui, if app.sel_shapes().len() >= 2 { "Auto Arrange Selection" } else { "Auto Arrange Page" }, "⇧⌘L", true) { let m = app.last_layout(); app.auto_arrange(m); close = true; }
             if item(ui, "Reset Connector Route", "", app.sel_conns().iter().any(|c| c.bends.is_some())) { app.reset_routes(); close = true; }
-            if item(ui, "Copy Style", "⌥⌘C", has) { app.copy_style(); close = true; }
-            if item(ui, "Paste Style", "⌥⌘V", has && app.style_clip.is_some()) { app.paste_style(); close = true; }
+            let pal = app.pal;
+            if icon_item(ui, &pal, "painter", "Copy Style", "⌥⌘C", has, "") { app.copy_style(); close = true; }
+            if icon_item(ui, &pal, "brush", "Paste Style", "⌥⌘V", has && app.style_clip.is_some(), "") { app.paste_style(); close = true; }
+            if icon_item(ui, &pal, "painter", "Format Painter", "", has, "Copy the selection's formatting (colours, lines, text), then click a shape or connector to apply it. Double-click to apply it to several, Esc to stop.") { app.painter_style = app.sel_style(); app.painter_keep = false; close = true; }
             ui.separator();
             let single = if app.sel_shapes().len() == 1 && app.sel_conns().is_empty() { Some(app.sel_shapes()[0].clone()) } else { None };
             if let Some(s) = &single {

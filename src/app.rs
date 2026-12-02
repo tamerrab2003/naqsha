@@ -20,8 +20,32 @@ pub enum Mode { System, Light, Dark, Blueprint }
 #[derive(Clone, Debug)]
 pub struct StyleClip {
     pub style: Style,
-    /// From a connector: its arrowheads and routing go to other connectors too.
-    pub conn: Option<(Arrow, Arrow, Routing)>,
+    /// From a connector: its arrowheads, routing and moving items go to other connectors too.
+    pub conn: Option<ConnLook>,
+}
+
+/// The parts of a connector's look that aren't in its Style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnLook {
+    pub arrow_start: Arrow,
+    pub arrow_end: Arrow,
+    pub routing: Routing,
+    /// What its moving dots carry, and how far apart.
+    pub carry: Vec<Shape>,
+    pub carry_gap: Option<f32>,
+    pub carry_count: Option<u32>,
+}
+
+impl ConnLook {
+    pub fn of(c: &Conn) -> Self {
+        ConnLook { arrow_start: c.arrow_start, arrow_end: c.arrow_end, routing: c.routing, carry: c.carry.clone(), carry_gap: c.carry_gap, carry_count: c.carry_count }
+    }
+    pub fn put(&self, c: &mut Conn) {
+        (c.arrow_start, c.arrow_end) = (self.arrow_start, self.arrow_end);
+        // a new routing starts its route afresh
+        if c.routing != self.routing { c.routing = self.routing; c.bends = None; }
+        (c.carry, c.carry_gap, c.carry_count) = (self.carry.clone(), self.carry_gap, self.carry_count);
+    }
 }
 
 impl StyleClip {
@@ -861,7 +885,7 @@ impl App {
     /// The formatting of the first selected shape, or else connector.
     pub fn sel_style(&self) -> Option<StyleClip> {
         if let Some(s) = self.sel_shapes().first() { return Some(StyleClip { style: s.style.clone(), conn: None }); }
-        self.sel_conns().first().map(|c| StyleClip { style: c.style.clone(), conn: Some((c.arrow_start, c.arrow_end, c.routing)) })
+        self.sel_conns().first().map(|c| StyleClip { style: c.style.clone(), conn: Some(ConnLook::of(c)) })
     }
 
     /// Copy Style: remember the selection's formatting.
@@ -888,7 +912,7 @@ impl App {
             if !s.locked { clip.onto(&mut s.style, clip.conn.is_none()); }
         } else if let Some(c) = page.conn_mut(id) {
             clip.onto(&mut c.style, clip.conn.is_some());
-            if let Some((a, b, r)) = clip.conn { (c.arrow_start, c.arrow_end, c.routing) = (a, b, r); }
+            if let Some(look) = &clip.conn { look.put(c); }
         }
     }
 
@@ -1361,7 +1385,7 @@ mod style_clip_tests {
         assert_eq!(t.fill, shape.fill);
         // connector onto shape: the line and text, but the shape keeps its fill
         let mut t = Style { fill: Some(Col([1, 2, 3, 255])), ..Default::default() };
-        StyleClip { style: line.clone(), conn: Some((Arrow::None, Arrow::None, Routing::Orthogonal)) }.onto(&mut t, false);
+        StyleClip { style: line.clone(), conn: Some(ConnLook::of(&Conn::default())) }.onto(&mut t, false);
         assert_eq!((t.fill, t.stroke, t.dash), (Some(Col([1, 2, 3, 255])), line.stroke, Dash::Dashed));
         // shape onto connector: bold text and its line, no fill
         let mut t = Style::default();
@@ -1418,6 +1442,31 @@ pub fn carry_item(kind: &str) -> Shape {
 #[cfg(test)]
 mod carry_tests {
     use super::*;
+
+    #[test]
+    fn paste_style_brings_the_moving_items_and_their_spacing() {
+        let mut app = App::new(Settings::default(), None);
+        let (a, b) = (app.add_shape("rect", pos2(0.0, 0.0)), app.add_shape("rect", pos2(400.0, 0.0)));
+        let (c1, c2) = (app.doc.new_id(), app.doc.new_id());
+        let mut first = Conn { id: c1, from: End::Glued { shape: a, port: -1 }, to: End::Glued { shape: b, port: -1 }, ..Default::default() };
+        first.style.anim = Anim::Dots;
+        first.carry = vec![carry_item("n_email"), carry_item("fc_document")];
+        first.carry_gap = Some(60.0);
+        let second = Conn { id: c2, from: End::Glued { shape: b, port: -1 }, to: End::Glued { shape: a, port: -1 }, ..Default::default() };
+        app.page_mut().conns.extend([first.clone(), second]);
+        app.sel = vec![c1];
+        app.copy_style();
+        app.sel = vec![c2];
+        app.paste_style();
+        let got = app.page().conn(c2).unwrap();
+        assert_eq!((got.style.anim, &got.carry, got.carry_gap), (Anim::Dots, &first.carry, Some(60.0)));
+        // the Format Painter too
+        let c3 = app.doc.new_id();
+        app.page_mut().conns.push(Conn { id: c3, from: End::Glued { shape: a, port: -1 }, to: End::Glued { shape: b, port: -1 }, ..Default::default() });
+        let clip = app.sel_style().unwrap();
+        app.put_style(&clip, c3);
+        assert_eq!(app.page().conn(c3).unwrap().carry.len(), 2);
+    }
 
     #[test]
     fn the_blueprint_theme_brings_its_page_and_takes_it_away() {
