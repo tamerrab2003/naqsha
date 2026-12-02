@@ -14,7 +14,7 @@ use std::path::PathBuf;
 pub enum Tool { Pointer, Connector, Text, Pan }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Mode { System, Light, Dark }
+pub enum Mode { System, Light, Dark, Blueprint }
 
 /// Formatting copied from a shape or a connector, to put on others.
 #[derive(Clone, Debug)]
@@ -731,6 +731,9 @@ impl App {
     pub fn apply_diagram_theme(&mut self, i: usize) {
         self.checkpoint();
         let p = &mut self.doc.pages[self.pi];
+        // Blueprint brings its navy page; another theme takes it away again
+        let blueprint = i != usize::MAX && theme::DIAGRAM_THEMES[i].0 == "Blueprint";
+        if blueprint { p.bg = Some(Col::hex(theme::BLUEPRINT_PAGE)); } else if p.bg == Some(Col::hex(theme::BLUEPRINT_PAGE)) { p.bg = None; }
         if i == usize::MAX {
             for s in p.shapes.iter_mut() { if !library::is_textlike(&s.kind) && s.kind != "image" { s.style.fill = library::default_style(&s.kind).fill; s.style.stroke = None; s.style.text = None; } }
             for c in p.conns.iter_mut() { c.style.stroke = None; c.style.text = None; }
@@ -1413,6 +1416,18 @@ pub fn carry_item(kind: &str) -> Shape {
 #[cfg(test)]
 mod carry_tests {
     use super::*;
+
+    #[test]
+    fn the_blueprint_theme_brings_its_page_and_takes_it_away() {
+        let mut app = App::new(Settings::default(), None);
+        app.add_shape("rect", pos2(100.0, 100.0));
+        let bp = theme::DIAGRAM_THEMES.iter().position(|t| t.0 == "Blueprint").unwrap();
+        app.apply_diagram_theme(bp);
+        assert_eq!(app.page().bg, Some(Col::hex(theme::BLUEPRINT_PAGE)));
+        assert_eq!(app.page().shapes[0].style.stroke, Some(Col::hex("#7DD3FC")));
+        app.apply_diagram_theme(0);
+        assert_eq!(app.page().bg, None);
+    }
 
     #[test]
     fn selected_shapes_ride_the_connector() {

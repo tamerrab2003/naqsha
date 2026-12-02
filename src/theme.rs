@@ -2,7 +2,7 @@
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Pal {
     pub dark: bool,
     pub bg: Color32,
@@ -99,6 +99,52 @@ pub const DARK: Pal = Pal {
     glue: c(0x22, 0xC5, 0x5E),
 };
 
+/// Blueprint: a drafting-table look — navy panels, cyan accents, and diagrams drawn as glowing
+/// outlines on a dark page with a cyan grid.
+pub const BLUEPRINT: Pal = Pal {
+    dark: true,
+    bg: c(0x0A, 0x12, 0x1A),
+    chrome: c(0x08, 0x10, 0x17),
+    panel: c(0x0E, 0x19, 0x22),
+    panel2: c(0x12, 0x20, 0x2B),
+    hover: c(0x15, 0x2E, 0x3C),
+    border: c(0x1C, 0x31, 0x40),
+    text: c(0xD6, 0xEA, 0xF5),
+    muted: c(0x86, 0xA3, 0xB6),
+    faint: c(0x55, 0x72, 0x86),
+    accent: c(0x0E, 0xA5, 0xC6),
+    accent2: c(0x38, 0xBD, 0xF8),
+    accent_soft: c(0x0D, 0x33, 0x44),
+    canvas: c(0x06, 0x0C, 0x12),
+    page: BLUEPRINT_PAGE_C,
+    grid_minor: ca(56, 189, 248, 20),
+    grid_major: ca(56, 189, 248, 46),
+    ruler: c(0x09, 0x13, 0x1B),
+    ruler_text: c(0x5C, 0x7E, 0x92),
+    shape_fill: c(0x0F, 0x27, 0x38),
+    shape_stroke: c(0x7D, 0xD3, 0xFC),
+    shape_text: c(0xE0, 0xF2, 0xFE),
+    cont_fill: ca(56, 189, 248, 14),
+    conn: c(0x5C, 0xC8, 0xE8),
+    sel: c(0x22, 0xD3, 0xEE),
+    guide: c(0xF4, 0x72, 0xB6),
+    glue: c(0x34, 0xD3, 0x99),
+};
+
+/// The page of a Blueprint diagram (the app appearance and the diagram theme share it).
+pub const BLUEPRINT_PAGE: &str = "#0B1A26";
+const BLUEPRINT_PAGE_C: Color32 = c(0x0B, 0x1A, 0x26);
+
+/// Grid lines that show on a page of this colour: the Blueprint grid on a Blueprint page, the
+/// dark grid on any dark page, the light one otherwise (a page's own background can differ from
+/// the appearance's).
+pub fn grid_for(page: Color32, pal: &Pal) -> (Color32, Color32) {
+    if page == BLUEPRINT_PAGE_C { return (BLUEPRINT.grid_minor, BLUEPRINT.grid_major); }
+    let [r, g, b, _] = page.to_array();
+    let dark = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 110;
+    if dark == pal.dark { (pal.grid_minor, pal.grid_major) } else if dark { (DARK.grid_minor, DARK.grid_major) } else { (LIGHT.grid_minor, LIGHT.grid_major) }
+}
+
 /// Swatches offered in colour pickers (Nixpx brand-adjacent).
 pub const SWATCHES: &[&str] = &[
     "#6C4DFF", "#8B73FF", "#19C3DD", "#10B981", "#F59E0B", "#EF4444", "#EC4899", "#3B82F6",
@@ -116,6 +162,8 @@ pub const DIAGRAM_THEMES: &[(&str, &str, &str, &str, &str)] = &[
     ("Rose", "#FCE7F3", "#DB2777", "#3F0D24", "#7A3C5A"),
     ("Slate", "#F1F5F9", "#475569", "#0F172A", "#475569"),
     ("Mono", "#FFFFFF", "#111111", "#111111", "#111111"),
+    // also turns the page navy (see App::apply_diagram_theme)
+    ("Blueprint", "#0F2738", "#7DD3FC", "#E0F2FE", "#5CC8E8"),
 ];
 
 pub fn to_c32(c: crate::model::Col) -> Color32 { Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]) }

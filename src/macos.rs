@@ -167,6 +167,7 @@ pub fn install_menu(recent: &[String]) -> Option<Box<dyn std::any::Any>> {
         &item("toggle:right", "Format Pane", None),
         &sep(),
         &item("mode:toggle", "Toggle Dark Mode", cmd_shift(Code::KeyD)),
+        &item("mode:blueprint", "Blueprint Appearance", None),
         &sep(),
         &PredefinedMenuItem::fullscreen(None),
     ]).ok()?;

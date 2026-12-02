@@ -177,6 +177,7 @@ pub fn top(app: &mut App, ui: &mut Ui) {
                 if ui.radio(app.set.mode == Mode::System, t("Follow system appearance")).clicked() { app.set.mode = Mode::System; ui.close(); }
                 if ui.radio(app.set.mode == Mode::Light, t("Light")).clicked() { app.set.mode = Mode::Light; ui.close(); }
                 if ui.radio(app.set.mode == Mode::Dark, t("Dark")).clicked() { app.set.mode = Mode::Dark; ui.close(); }
+                if ui.radio(app.set.mode == Mode::Blueprint, t("Blueprint")).clicked() { app.set.mode = Mode::Blueprint; ui.close(); }
             });
             if tb(ui, &pal, "keyboard", "", "Keyboard shortcuts", false).clicked() { app.modal = Some(Modal::Shortcuts); }
             if tb(ui, &pal, "help", "", "Getting started", false).clicked() { crate::guide::open(app); }
@@ -357,7 +358,7 @@ fn ribbon_home(app: &mut App, ui: &mut Ui, pal: &Pal) {
                 // rows of plain horizontal layouts rather than a Grid: a Grid always runs left to right
                 // and breaks the right-to-left ribbon (Arabic, Persian, Urdu)
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                for row in theme::DIAGRAM_THEMES.chunks(4) {
+                for row in theme::DIAGRAM_THEMES.chunks(5) {
                     ui.horizontal(|ui| {
                         for (n, f, s, t, _) in row {
                             let (rect, r) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
@@ -600,6 +601,8 @@ fn ribbon_view(app: &mut App, ui: &mut Ui, pal: &Pal) {
         let iso = app.page().iso;
         let (label, tip) = if iso { ("Flat", "Show this page flat again, to edit it") } else { ("Isometric", "Show this page isometric: shapes stand as blocks on a tilted page. Present, image and video exports use it too.") };
         if big(ui, pal, "iso", label, tip).clicked() { app.checkpoint(); crate::iso::set(app.page_mut(), !iso); app.fit(); }
+        let on = app.set.mode == Mode::Blueprint;
+        if big(ui, pal, "blueprint", "Blueprint", if on { "Back to the light or dark appearance" } else { "Blueprint appearance: navy panels, cyan accents, diagrams drawn as glowing outlines on a dark grid. Design › Blueprint gives a page the same look in exports." }).clicked() { app.set.mode = if on { Mode::System } else { Mode::Blueprint }; }
     });
     group(ui, pal, "Animation", |ui| {
         let (icon, label, tip) = if app.set.animate { ("pause", "Pause", "Stop animations moving while you edit") } else { ("play", "Play", "Play animations (set them in the Format pane)") };
@@ -1995,6 +1998,7 @@ pub fn menu_command(app: &mut App, ui: &mut Ui, id: &str) {
         "toggle:avoid" => { app.checkpoint(); let v = !app.page().avoid_shapes; app.page_mut().avoid_shapes = v; }
         "mode:toggle" => toggle_theme(app),
         "mode:system" => app.set.mode = Mode::System,
+        "mode:blueprint" => app.set.mode = if app.set.mode == Mode::Blueprint { Mode::System } else { Mode::Blueprint },
         "page:new" => app.add_page(),
         "page:dup" => app.dup_page(),
         "page:del" => app.del_page(),

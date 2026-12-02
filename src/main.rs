@@ -48,13 +48,14 @@ use egui::{ColorImage, TextureOptions};
 
 impl App {
     fn sync_theme(&mut self, ctx: &egui::Context) {
-        let dark = match self.set.mode {
-            Mode::Dark => true,
-            Mode::Light => false,
-            Mode::System => ctx.system_theme().map_or(false, |t| t == egui::Theme::Dark),
+        let pal = match self.set.mode {
+            Mode::Dark => theme::DARK,
+            Mode::Light => theme::LIGHT,
+            Mode::Blueprint => theme::BLUEPRINT,
+            Mode::System => if ctx.system_theme().map_or(false, |t| t == egui::Theme::Dark) { theme::DARK } else { theme::LIGHT },
         };
-        if self.pal.dark != dark || self.last_title.is_empty() {
-            self.pal = if dark { theme::DARK } else { theme::LIGHT };
+        if self.pal != pal || self.last_title.is_empty() {
+            self.pal = pal;
             ctx.set_visuals(theme::visuals(&self.pal));
         }
     }
@@ -211,7 +212,7 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     let page = doc.pages.get(page_no.saturating_sub(1)).ok_or("no such page")?;
     let ctx = egui::Context::default();
     ctx.set_fonts(theme::fonts());
-    let pal = if dark { theme::DARK } else { theme::LIGHT };
+    let pal = if args.iter().any(|a| a == "--blueprint") { theme::BLUEPRINT } else if dark { theme::DARK } else { theme::LIGHT };
     let ext = output.rsplit('.').next().unwrap_or("");
     let moves = anim::page_moves(page);
     let mut svg = String::new();
