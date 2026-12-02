@@ -1908,6 +1908,8 @@ pub fn shortcuts(app: &mut App, ctx: &egui::Context) {
     if sc(cmd, Key::O) { app.open_dialog(); }
     if sc(cmd, Key::N) { app.modal = Some(Modal::NewDiagram); }
     if typing { return; }
+    // a dialog is open: Esc is for closing it, and the drawing behind it keeps still
+    if app.modal.is_some() { return; }
     // F5 presents from the first page, Shift+F5 this page (in the browser F5 reloads the page)
     if !crate::files::WEB {
         let shift = egui::Modifiers { shift: true, ..Default::default() };
