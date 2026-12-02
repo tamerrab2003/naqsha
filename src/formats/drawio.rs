@@ -300,6 +300,9 @@ pub fn import(text: &str) -> Result<Imported, String> {
             s.style.text = Some(BLACK_WHITE.0);
             s.style.font_size = Some(12.0);
             if let Some(v) = colour(&c, "fillColor") { s.style.fill = v; }
+            if let (Some(op), Some(f)) = (st.get("fillOpacity").and_then(|v| v.parse::<f32>().ok()), s.style.fill.as_mut()) {
+                if f.0[3] > 0 { f.0[3] = (f.0[3] as f32 * (op / 100.0).clamp(0.0, 1.0)).round() as u8; }
+            }
             if let Some(v) = colour(&c, "strokeColor") { s.style.stroke = v; }
             if let Some(v) = colour(&c, "fontColor") { s.style.text = v; }
             if let Some(v) = st.get("strokeWidth").and_then(|v| v.parse().ok()) { s.style.width = Some(v); }
@@ -583,6 +586,9 @@ pub fn export(doc: &Document) -> String {
             if library::is_icon(&s.kind) && !style.contains("umlActor") { style.push_str("verticalLabelPosition=bottom;verticalAlign=top;"); }
             if s.kind == "image" { if let Some(b) = &s.image { style = format!("shape=image;image=data:image/png,{b};verticalLabelPosition=bottom;verticalAlign=top;"); } }
             style.push_str(&format!("html=1;fillColor={};strokeColor={};fontColor={};", hex(fill), hex(stroke), hex(st.text.map(crate::theme::to_c32).unwrap_or(pal.shape_text))));
+            // see-through fills (containers, zones) stay see-through in draw.io
+            if fill.a() > 0 && fill.a() < 255 { style.push_str(&format!("fillOpacity={};", (fill.a() as f32 / 2.55).round())); }
+            if let Some(op) = st.opacity.filter(|o| *o < 1.0) { style.push_str(&format!("opacity={};", (op * 100.0).round())); }
             if let Some(w) = st.width { style.push_str(&format!("strokeWidth={w};")); }
             if let Some(f) = st.font_size { style.push_str(&format!("fontSize={f};")); }
             if st.dash != Dash::Solid { style.push_str("dashed=1;"); }
@@ -638,6 +644,26 @@ mod tests {
     fn page(cells: &str) -> Page {
         let xml = format!("<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>{cells}</root></mxGraphModel>");
         import(&xml).unwrap().doc.pages.remove(0)
+    }
+
+    #[test]
+    fn see_through_fills_stay_see_through() {
+        let mut doc = Document::default();
+        let mut zone = Shape { id: 7, kind: "container".into(), x: 0.0, y: 0.0, w: 300.0, h: 200.0, ..Default::default() };
+        zone.style.fill = Some(Col([108, 77, 255, 30]));
+        let mut faded = Shape { id: 8, kind: "rect".into(), x: 20.0, y: 20.0, w: 80.0, h: 40.0, ..Default::default() };
+        faded.style.opacity = Some(0.5);
+        doc.pages[0].shapes = vec![zone, faded];
+        let xml = export(&doc);
+        assert!(xml.contains("fillOpacity=12;") && xml.contains("opacity=50;"), "{xml}");
+        let back = import(&xml).unwrap().doc.pages.remove(0);
+        let z = back.shapes.iter().find(|s| s.w == 300.0).unwrap();
+        let a = z.style.fill.unwrap().0[3];
+        assert!((25..=35).contains(&a), "alpha {a}");
+        assert_eq!(back.shapes.iter().find(|s| s.w == 80.0).unwrap().style.opacity, Some(0.5));
+        // draw.io's own fillOpacity reads too
+        let p = page(r#"<mxCell id="z" value="" style="rounded=0;fillColor=#FF0000;fillOpacity=50;" vertex="1" parent="1"><mxGeometry x="0" y="0" width="100" height="60" as="geometry"/></mxCell>"#);
+        assert_eq!(p.shapes[0].style.fill.unwrap().0[3], 128);
     }
 
     #[test]
