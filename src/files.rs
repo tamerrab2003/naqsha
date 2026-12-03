@@ -109,6 +109,14 @@ impl App {
     /// happens if the user cancels. In the browser a save is a download, so the name is used as is.
     pub fn ask_save(&mut self, title: &str, name: &str, filters: Filters, then: impl FnOnce(&mut App, &egui::Painter, PathBuf) + 'static) {
         let id = self.ask(Box::new(then));
+        // debug builds only: NAQSHA_SAVE_TO=<folder> saves there without asking (screen recordings,
+        // headless tests: a display without a file-chooser service can't show the dialog)
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+        if let Some(dir) = std::env::var_os("NAQSHA_SAVE_TO") {
+            if let Ok(mut q) = ANSWERS.lock() { q.push((id, Some(with_ext(PathBuf::from(dir).join(name), filters)))); }
+            wake();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut d = rfd::AsyncFileDialog::new().set_title(title).set_file_name(name);
