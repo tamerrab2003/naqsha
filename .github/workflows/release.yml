@@ -48,7 +48,8 @@ jobs:
     # Built on AlmaLinux 8 (glibc 2.28) so one binary runs on Ubuntu 20.04+, Debian 11+,
     # RHEL / Rocky / Alma 8+ and Fedora. X11, Wayland and OpenGL are loaded at run time.
     runs-on: ubuntu-latest
-    container: almalinux:8
+    # AlmaLinux's own registry: Docker Hub refused this download for the 0.12.2 release
+    container: quay.io/almalinuxorg/almalinux:8
     steps:
       - run: dnf -y install gcc gcc-c++ binutils git tar gzip findutils
       - uses: actions/checkout@v4
