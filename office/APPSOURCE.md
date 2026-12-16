@@ -9,7 +9,7 @@ Field names follow the submission form; check the character limits it shows.
 - **Publisher name:** Nixpx LLC (must match `ProviderName` in `manifest.xml`)
 - **Package:** `manifest.xml` (from this folder, or https://nixpx.com/naqsha/office/manifest.xml)
 - **Additional purchases:** yes — Naqsha Pro is a paid subscription or licence, bought on our site
-  through Lemon Squeezy
+  through Link by Stripe
 
 ## Properties
 
@@ -40,7 +40,7 @@ Field names follow the submission form; check the character limits it shows.
 <li>Your diagrams stay in your file. Nothing is uploaded, and there is no account to create.</li>
 </ul>
 <p><b>Naqsha Pro (optional, paid)</b></p>
-<p>Naqsha is free to use. Naqsha Pro adds tools for engineers who deliver drawings: P&amp;ID, water and wastewater, IEC electrical, production line and IoT symbols with automatic tags; line balancing and value stream maps; sheets with your title block; drawing sets with a legend and register; equipment, instrument and cable schedules; and a bill of materials from your own product list. Pro starts with a 14-day free trial inside the add-in (no payment details needed). After that it is a subscription ($8 a month or $79 a year) or a lifetime licence ($129, with a year of updates), bought at nixpx.com/naqsha through our reseller Lemon Squeezy. One licence works in the add-in, the browser version and the desktop apps for Mac, Windows and Linux.</p>
+<p>Naqsha is free to use. Naqsha Pro adds tools for engineers who deliver drawings: P&amp;ID, water and wastewater, IEC electrical, production line and IoT symbols with automatic tags; line balancing and value stream maps; sheets with your title block; drawing sets with a legend and register; equipment, instrument and cable schedules; and a bill of materials from your own product list. Pro starts with a 14-day free trial inside the add-in (no payment details needed). After that it is a subscription ($8 a month or $79 a year) or a lifetime licence ($129, with a year of updates), bought at nixpx.com/naqsha through our reseller Link by Stripe. One licence works in the add-in, the browser version and the desktop apps for Mac, Windows and Linux.</p>
 <p><b>Requirements:</b> an internet connection (the editor is loaded from nixpx.com). Editing diagrams again needs Word 2016 or later, PowerPoint with PowerPoint API 1.5, or Excel with Excel API 1.9; the newest Office versions find the selected diagram automatically.</p>
 ```
 
@@ -76,7 +76,7 @@ How to test
 
 Free vs Pro
 - All of the above is free. Naqsha Pro (paid) adds engineering templates and tools; it is bought on
-  our website (nixpx.com/naqsha, via Lemon Squeezy), not in the add-in.
+  our website (nixpx.com/naqsha, via Link by Stripe), not in the add-in.
 - To test Pro: in the editor dialog, open the "Pro" tab > Licence, paste this test licence key and
   click Activate:  <TEST LICENCE KEY>
   Alternatively click "Start the free 14-day trial". Then File > New > Water & Process or Electrical
